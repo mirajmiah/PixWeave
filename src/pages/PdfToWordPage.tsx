@@ -30,6 +30,7 @@ export function PdfToWordPage({ onNotify }: PdfToWordPageProps) {
     mode: 'layout',
     preservePageSize: true,
     preserveOrientation: true,
+    preserveImages: true,
     preserveTables: true,
     preserveColumns: true,
     preserveFontsAndAlignment: true,
@@ -208,7 +209,7 @@ export function PdfToWordPage({ onNotify }: PdfToWordPageProps) {
                       <p className="text-xs text-emerald-700">
                         {formatBytes(result.size)} &bull; {result.pageCount} pages &bull;{' '}
                         {result.detectedColumns}-column layout &bull; {result.detectedTables} tables
-                        detected
+                        &bull; {result.detectedImages} images
                       </p>
                     </div>
                   </div>
@@ -268,6 +269,7 @@ export function PdfToWordPage({ onNotify }: PdfToWordPageProps) {
                 {[
                   { key: 'preservePageSize', label: 'Preserve original page size (A4, Letter, etc.)' },
                   { key: 'preserveOrientation', label: 'Preserve page orientation' },
+                  { key: 'preserveImages', label: 'Extract & preserve images and diagrams' },
                   { key: 'preserveColumns', label: 'Detect & keep multi-column layouts (2–3 cols)' },
                   { key: 'preserveTables', label: 'Convert aligned rows into Word tables' },
                   { key: 'preserveFontsAndAlignment', label: 'Preserve bold, italic, sizes & alignment' },
