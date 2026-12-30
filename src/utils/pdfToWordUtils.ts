@@ -11,6 +11,7 @@ import {
   SectionType,
   Table,
   TableCell,
+  TableLayoutType,
   TableRow,
   TextRun,
   UnderlineType,
@@ -634,13 +635,13 @@ function detectBorderedTablesInColumn(
 ): DetectedTableGrid[] {
   const colH = hSegs.filter(
     (h) =>
-      h.x2 - h.x1 >= 18 &&
+      h.x2 - h.x1 >= 12 &&
       (h.x1 + h.x2) / 2 >= colBand.left - 4 &&
       (h.x1 + h.x2) / 2 <= colBand.right + 4
   );
   const colV = vSegs.filter(
     (v) =>
-      v.y2 - v.y1 >= 8 &&
+      v.y2 - v.y1 >= 6 &&
       v.x >= colBand.left - 4 &&
       v.x <= colBand.right + 4
   );
@@ -657,8 +658,8 @@ function detectBorderedTablesInColumn(
     v?: VSeg;
   }
   const items: SegItem[] = [
-    ...colH.map((h) => ({ minX: h.x1, maxX: h.x2, minY: h.y - 2, maxY: h.y + 2, isH: true, h })),
-    ...colV.map((v) => ({ minX: v.x - 2, maxX: v.x + 2, minY: v.y1, maxY: v.y2, isH: false, v })),
+    ...colH.map((h) => ({ minX: h.x1, maxX: h.x2, minY: h.y - 1.5, maxY: h.y + 1.5, isH: true, h })),
+    ...colV.map((v) => ({ minX: v.x - 1.5, maxX: v.x + 1.5, minY: v.y1, maxY: v.y2, isH: false, v })),
   ];
 
   const parent = items.map((_, i) => i);
@@ -679,8 +680,8 @@ function detectBorderedTablesInColumn(
     const a = items[i];
     for (let j = i + 1; j < items.length; j++) {
       const b = items[j];
-      const touchX = a.maxX + 3 >= b.minX && b.maxX + 3 >= a.minX;
-      const touchY = a.maxY + 3 >= b.minY && b.maxY + 3 >= a.minY;
+      const touchX = a.maxX + 1.8 >= b.minX && b.maxX + 1.8 >= a.minX;
+      const touchY = a.maxY + 1.8 >= b.minY && b.maxY + 1.8 >= a.minY;
       if (touchX && touchY) union(i, j);
     }
   }
@@ -959,22 +960,55 @@ function buildBorderedWordTable(
   const colPct = grid.xLines.slice(0, -1).map((x, idx) =>
     Math.max(8, Math.round(((grid.xLines[idx + 1] - x) / totalW) * 100))
   );
+  // Normalize percentages so they ALWAYS sum to exactly 100%
+  const pctSum = colPct.reduce((a, b) => a + b, 0);
+  if (colPct.length > 0 && pctSum !== 100) {
+    colPct[colPct.length - 1] = Math.max(5, colPct[colPct.length - 1] + (100 - pctSum));
+  }
+
+  // Exclusive best-cell assignment: every span in tableSpans goes to EXACTLY ONE cell
+  // (never silently dropped by a 1pt tolerance mismatch or duplicated in two cells)
+  const cellGrid: PositionedSpan[][][] = Array.from({ length: rowCount }, () =>
+    Array.from({ length: colCount }, () => [])
+  );
+
+  for (const s of tableSpans) {
+    const cx = s.x + s.w / 2;
+    const cy = s.y + s.h * 0.4;
+
+    let bestRow = rowCount - 1;
+    for (let r = 0; r < rowCount; r++) {
+      if (cy <= grid.yLines[r] + 1.5 && cy >= grid.yLines[r + 1] - 1.5) {
+        bestRow = r;
+        break;
+      }
+      if (cy > grid.yLines[r]) {
+        bestRow = r;
+        break;
+      }
+    }
+
+    let bestCol = colCount - 1;
+    for (let c = 0; c < colCount; c++) {
+      if (cx >= grid.xLines[c] - 1.5 && cx <= grid.xLines[c + 1] + 1.5) {
+        bestCol = c;
+        break;
+      }
+      if (cx < grid.xLines[c]) {
+        bestCol = c;
+        break;
+      }
+    }
+
+    cellGrid[bestRow][bestCol].push(s);
+  }
 
   const tableRows: TableRow[] = [];
   for (let r = 0; r < rowCount; r++) {
-    const topY = grid.yLines[r];
-    const botY = grid.yLines[r + 1];
     const cells: TableCell[] = [];
 
     for (let c = 0; c < colCount; c++) {
-      const leftX = grid.xLines[c];
-      const rightX = grid.xLines[c + 1];
-      const cellSpans = tableSpans.filter((s) => {
-        const cx = s.x + s.w / 2;
-        const cy = s.y + s.h * 0.4;
-        return cx >= leftX - 1 && cx <= rightX + 1 && cy <= topY + 2 && cy >= botY - 2;
-      });
-
+      const cellSpans = cellGrid[r][c];
       const cellRows = groupSpansIntoRows(cellSpans);
       const cellParagraphs =
         cellRows.length > 0
@@ -1016,6 +1050,7 @@ function buildBorderedWordTable(
   }
 
   return new Table({
+    layout: TableLayoutType.FIXED,
     width: { size: 100, type: WidthType.PERCENTAGE },
     rows: tableRows,
   });
@@ -1422,6 +1457,9 @@ export async function convertPdfToWord(
         document: {
           run: {
             font: docDefaultFont,
+          },
+          paragraph: {
+            spacing: { before: 0, after: 0, line: 240, lineRule: LineRuleType.AUTO },
           },
         },
       },
