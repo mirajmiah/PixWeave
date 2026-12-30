@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { Analytics } from '@vercel/analytics/react';
 import { useEffect } from 'react';
 import { Layout } from './components/Layout';
 import { ToastContainer } from './components/Toast';
@@ -76,6 +77,7 @@ export function App() {
         </Routes>
       </Layout>
       <ToastContainer toasts={toasts} onDismiss={handleDismissToast} />
+      <Analytics />
     </BrowserRouter>
   );
 }
