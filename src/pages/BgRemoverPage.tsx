@@ -245,6 +245,49 @@ export function BgRemoverPage({ onNotify }: BgRemoverPageProps) {
     ctx.restore();
   };
 
+  const handleSelectSizePreset = (key: SizePresetKey) => {
+    setSizePreset(key);
+    const preset = SIZE_PRESETS.find((p) => p.key === key);
+    if (!preset || !preset.width || !preset.height || !sourceImage) {
+      // Original Size: restore full uncropped image
+      setCropTop(0);
+      setCropBottom(0);
+      setCropLeft(0);
+      setCropRight(0);
+      return;
+    }
+
+    // Compute exact aspect-ratio auto-crop for the selected preset
+    const imgAspect = sourceImage.width / Math.max(1, sourceImage.height);
+    const targetAspect = preset.width / preset.height;
+
+    if (imgAspect > targetAspect) {
+      // Photo is wider than target -> trim left & right evenly
+      const keepWidthPct = (targetAspect / imgAspect) * 100;
+      const trimEach = Math.round(((100 - keepWidthPct) / 2) * 10) / 10;
+      setCropTop(0);
+      setCropBottom(0);
+      setCropLeft(trimEach);
+      setCropRight(trimEach);
+    } else if (imgAspect < targetAspect) {
+      // Photo is taller than target -> trim slightly at top (20%) and more at bottom (80%)
+      // so head/face stays naturally framed in passport & square photos
+      const keepHeightPct = (imgAspect / targetAspect) * 100;
+      const excessPct = 100 - keepHeightPct;
+      const topTrim = Math.round(excessPct * 0.2 * 10) / 10;
+      const bottomTrim = Math.round((excessPct - topTrim) * 10) / 10;
+      setCropTop(topTrim);
+      setCropBottom(bottomTrim);
+      setCropLeft(0);
+      setCropRight(0);
+    } else {
+      setCropTop(0);
+      setCropBottom(0);
+      setCropLeft(0);
+      setCropRight(0);
+    }
+  };
+
   const handleSelectBgColor = (color: string) => {
     setBgColor(color);
     if (color === 'transparent' && outputFormat === 'image/jpeg') {
@@ -793,7 +836,7 @@ export function BgRemoverPage({ onNotify }: BgRemoverPageProps) {
                       <button
                         key={preset.key}
                         type="button"
-                        onClick={() => setSizePreset(preset.key)}
+                        onClick={() => handleSelectSizePreset(preset.key)}
                         className={`rounded-xl border px-3 py-2 text-left transition ${
                           active
                             ? 'border-indigo-500 bg-indigo-50 text-indigo-800 ring-1 ring-indigo-500'
