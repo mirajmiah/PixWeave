@@ -200,15 +200,25 @@ function resolveFontInfo(
   stylesMap: Record<string, { fontFamily?: string }> | undefined
 ): { fontFamily: string; isBold: boolean; isItalic: boolean } {
   let rawName = '';
+  let flagBold = false;
+  let flagItalic = false;
   try {
     if (page.commonObjs.has(fontId)) {
       const obj = page.commonObjs.get(fontId) as
-        | { name?: string; bold?: boolean; italic?: boolean; fallbackName?: string }
+        | {
+            name?: string;
+            loadedName?: string;
+            bold?: boolean;
+            black?: boolean;
+            italic?: boolean;
+            fallbackName?: string;
+            systemFontInfo?: { css?: string };
+          }
         | undefined;
       if (obj) {
-        rawName = String(obj.name || '');
-        if (obj.bold) rawName += '-Bold';
-        if (obj.italic) rawName += '-Italic';
+        rawName = `${obj.name || ''} ${obj.systemFontInfo?.css || ''} ${obj.loadedName || ''}`;
+        flagBold = Boolean(obj.bold || obj.black);
+        flagItalic = Boolean(obj.italic);
       }
     }
   } catch {
@@ -216,10 +226,11 @@ function resolveFontInfo(
   }
 
   const styleFamily = String(stylesMap?.[fontId]?.fontFamily || '').toLowerCase();
-  const cleanRaw = rawName.replace(/^[A-Z]{6}\+/, '');
+  const cleanRaw = rawName.replace(/[A-Z]{6}\+/g, '');
   const lower = `${cleanRaw} ${fontId}`.toLowerCase();
 
   const isBold =
+    flagBold ||
     lower.includes('bold') ||
     lower.includes('black') ||
     lower.includes('heavy') ||
@@ -230,6 +241,7 @@ function resolveFontInfo(
     /(?:^|[-_,\s])(bd|b)(?:$|[-_,\s])/.test(lower);
 
   const isItalic =
+    flagItalic ||
     lower.includes('italic') ||
     lower.includes('oblique') ||
     lower.includes('slanted') ||
@@ -1010,15 +1022,48 @@ function buildBorderedWordTable(
     for (let c = 0; c < colCount; c++) {
       const cellSpans = cellGrid[r][c];
       const cellRows = groupSpansIntoRows(cellSpans);
+      const cellParagraphGroups: PositionedSpan[][][] = [];
+      for (const cRow of cellRows) {
+        const prevGroup = cellParagraphGroups[cellParagraphGroups.length - 1];
+        const prevRow = prevGroup ? prevGroup[prevGroup.length - 1] : null;
+        const gapPt = prevRow ? prevRow[0].y - cRow[0].y : 999;
+        const rowTxt = cRow.map((s) => s.text).join(' ').trim();
+        const isSeparatePara =
+          !prevRow ||
+          gapPt > bodySize * 1.45 ||
+          gapPt < 0 ||
+          /^(Example|Note|•|-|\d+[.)])\b/i.test(rowTxt);
+        if (!isSeparatePara && prevGroup) {
+          prevGroup.push(cRow);
+        } else {
+          cellParagraphGroups.push([cRow]);
+        }
+      }
+
       const cellParagraphs =
-        cellRows.length > 0
-          ? cellRows.map((cRow) => {
-              const { runs } = buildLineTextAndRuns(
-                cRow,
-                options.preserveFontsAndAlignment,
-                defaultFont,
-                fontScale
-              );
+        cellParagraphGroups.length > 0
+          ? cellParagraphGroups.map((groupRows) => {
+              const mergedRuns: TextRun[] = [];
+              groupRows.forEach((cRow, gIdx) => {
+                if (gIdx > 0) {
+                  mergedRuns.push(
+                    new TextRun({
+                      text: ' ',
+                      font: options.preserveFontsAndAlignment ? cRow[0].fontFamily : defaultFont,
+                      bold: options.preserveFontsAndAlignment ? cRow[0].isBold : false,
+                      italics: options.preserveFontsAndAlignment ? cRow[0].isItalic : false,
+                      size: Math.max(10, Math.round(cRow[0].fontSize * 2 * fontScale)),
+                    })
+                  );
+                }
+                const { runs } = buildLineTextAndRuns(
+                  cRow,
+                  options.preserveFontsAndAlignment,
+                  defaultFont,
+                  fontScale
+                );
+                mergedRuns.push(...runs);
+              });
               return new Paragraph({
                 spacing: {
                   before: 0,
@@ -1026,7 +1071,7 @@ function buildBorderedWordTable(
                   line: Math.max(110, Math.round(bodySize * 1.12 * fontScale * PT_TO_TWIP)),
                   lineRule: LineRuleType.AT_LEAST,
                 },
-                children: runs,
+                children: mergedRuns,
               });
             })
           : [new Paragraph({ spacing: { before: 0, after: 0 } })];
@@ -1036,10 +1081,10 @@ function buildBorderedWordTable(
           width: { size: colPct[c], type: WidthType.PERCENTAGE },
           margins: { top: 24, bottom: 24, left: 48, right: 48 },
           borders: {
-            top: { style: BorderStyle.SINGLE, size: 4, color: '475569' },
-            bottom: { style: BorderStyle.SINGLE, size: 4, color: '475569' },
-            left: { style: BorderStyle.SINGLE, size: 4, color: '475569' },
-            right: { style: BorderStyle.SINGLE, size: 4, color: '475569' },
+            top: { style: BorderStyle.SINGLE, size: 4, color: '1E293B' },
+            bottom: { style: BorderStyle.SINGLE, size: 4, color: '1E293B' },
+            left: { style: BorderStyle.SINGLE, size: 4, color: '1E293B' },
+            right: { style: BorderStyle.SINGLE, size: 4, color: '1E293B' },
           },
           children: cellParagraphs,
         })
@@ -1095,10 +1140,65 @@ function estimateColumnHeightPt(
   return totalPt;
 }
 
+/**
+ * Decides whether `curRow` is a wrapped continuation line of `prevRow`
+ * (so real paragraphs flow cleanly in Word without orphan 1-word line breaks).
+ */
+function shouldMergeParagraphLines(
+  prevRow: PositionedSpan[],
+  curRow: PositionedSpan[],
+  colContentLeft: number,
+  colContentWidth: number,
+  bodySize: number
+): boolean {
+  const gapPt = prevRow[0].y - curRow[0].y;
+  const maxFont = Math.max(
+    ...prevRow.map((s) => s.fontSize),
+    ...curRow.map((s) => s.fontSize)
+  );
+  // Large vertical gap means explicit paragraph break
+  if (gapPt > Math.max(bodySize * 1.48, maxFont * 1.48) || gapPt < 0) return false;
+
+  // Underlined lines are standalone subheadings
+  if (prevRow.some((s) => s.isUnderline) || curRow.some((s) => s.isUnderline)) return false;
+
+  // Previous line must reach reasonably near the right edge of the column (showing it wrapped)
+  const prevEnd = prevRow[prevRow.length - 1].x + prevRow[prevRow.length - 1].w;
+  const prevSpanWidth = prevEnd - colContentLeft;
+  if (prevSpanWidth < colContentWidth * 0.68) return false;
+
+  const curText = curRow.map((s) => s.text).join(' ').trim();
+  const prevText = prevRow.map((s) => s.text).join(' ').trim();
+  if (!curText || !prevText) return false;
+
+  // New numbered question, bullet list, underscore bullet, or indented block starts a new paragraph
+  if (/^(\d{1,3}\s*[.)]|__|•|-|\*)/.test(curText)) return false;
+  if (Math.abs(curRow[0].x - colContentLeft) > 12) return false;
+
+  // If current line starts with a distinct bold/italic lead-in label (e.g. "Ans:", "Example:", "Text:")
+  // followed by regular body text, start a new paragraph
+  const curStartsBoldThenRegular =
+    curRow.length >= 2 && curRow[0].isBold && curRow.some((s) => !s.isBold);
+  const curStartsItalicLabel =
+    curRow.length >= 1 && curRow[0].isItalic && /^(Example|Note|Where|Formula)\s*:/i.test(curText);
+  if (curStartsBoldThenRegular || curStartsItalicLabel) return false;
+
+  // Do not merge plain body text onto an all-bold subheading that ended with ":"
+  const prevAllBold = prevRow.every((s) => s.isBold);
+  const curAllBold = curRow.every((s) => s.isBold);
+  if (prevAllBold && !curAllBold && prevText.endsWith(':')) return false;
+  // Also don't merge a bold question/heading onto an unrelated non-bold line or vice versa
+  // (unless it's a bold question wrapping onto a bold 2nd line, OR regular wrapping onto regular!)
+  if (prevAllBold !== curAllBold && !prevAllBold) return false;
+  if (prevAllBold && !curAllBold) return false;
+
+  return true;
+}
+
 type ColElement =
-  | { kind: 'row'; y: number; spans: PositionedSpan[] }
-  | { kind: 'table'; y: number; grid: DetectedTableGrid; spans: PositionedSpan[] }
-  | { kind: 'image'; y: number; img: ExtractedImage };
+  | { kind: 'para'; topY: number; bottomY: number; rows: PositionedSpan[][] }
+  | { kind: 'table'; topY: number; grid: DetectedTableGrid; spans: PositionedSpan[] }
+  | { kind: 'image'; topY: number; img: ExtractedImage };
 
 function convertColumnContent(
   colSpans: PositionedSpan[],
@@ -1137,25 +1237,71 @@ function convertColumnContent(
     else freeSpans.push(s);
   }
 
-  // Build ordered vertical stream of text rows, bordered tables, and images
-  const elements: ColElement[] = [];
+  // Group free rows first, then merge wrapped continuation lines into real logical paragraphs
   const freeRows = groupSpansIntoRows(freeSpans);
-  for (const r of freeRows) {
-    elements.push({ kind: 'row', y: r[0].y + r[0].h, spans: r });
-  }
+  const colContentLeft =
+    freeRows.length > 0 ? Math.min(...freeRows.map((r) => r[0].x)) : colBand.left;
+  const colContentRight =
+    freeRows.length > 0
+      ? Math.max(...freeRows.map((r) => r[r.length - 1].x + r[r.length - 1].w))
+      : colBand.right;
+  const colContentWidth = Math.max(60, colContentRight - colContentLeft);
+
+  type RawItem =
+    | { kind: 'row'; y: number; spans: PositionedSpan[] }
+    | { kind: 'table'; y: number; grid: DetectedTableGrid; spans: PositionedSpan[] }
+    | { kind: 'image'; y: number; img: ExtractedImage };
+
+  const rawStream: RawItem[] = [];
+  for (const r of freeRows) rawStream.push({ kind: 'row', y: r[0].y + r[0].h, spans: r });
   for (let t = 0; t < activeTables.length; t++) {
-    elements.push({
+    rawStream.push({
       kind: 'table',
       y: activeTables[t].maxY,
       grid: activeTables[t],
       spans: tableSpanBuckets[t],
     });
   }
-  for (const img of colImages) {
-    elements.push({ kind: 'image', y: img.maxY, img });
-  }
+  for (const img of colImages) rawStream.push({ kind: 'image', y: img.maxY, img });
+  rawStream.sort((a, b) => b.y - a.y);
 
-  elements.sort((a, b) => b.y - a.y);
+  // Merge consecutive text rows into logical paragraphs (never merging across images/tables)
+  const elements: ColElement[] = [];
+  for (const item of rawStream) {
+    if (item.kind === 'row') {
+      const prevEl = elements[elements.length - 1];
+      if (
+        prevEl &&
+        prevEl.kind === 'para' &&
+        shouldMergeParagraphLines(
+          prevEl.rows[prevEl.rows.length - 1],
+          item.spans,
+          colContentLeft,
+          colContentWidth,
+          bodySize
+        )
+      ) {
+        prevEl.rows.push(item.spans);
+        prevEl.bottomY = item.spans[0].y;
+        continue;
+      }
+      elements.push({
+        kind: 'para',
+        topY: item.y,
+        bottomY: item.spans[0].y,
+        rows: [item.spans],
+      });
+    } else if (item.kind === 'table') {
+      elements.push({
+        kind: 'table',
+        topY: item.y,
+        grid: item.grid,
+        spans: item.spans,
+      });
+    } else {
+      elements.push({ kind: 'image', topY: item.y, img: item.img });
+    }
+  }
 
   for (let i = 0; i < elements.length; i++) {
     const el = elements[i];
@@ -1167,31 +1313,58 @@ function convertColumnContent(
         buildBorderedWordTable(el.grid, el.spans, bodySize, defaultFont, options, fontScale)
       );
     } else {
-      const row = el.spans;
-      const { text: lineText, runs } = buildLineTextAndRuns(
-        row,
-        options.preserveFontsAndAlignment,
-        defaultFont,
-        fontScale
-      );
-      if (!lineText) continue;
-      if (previewChunks.length < 30) previewChunks.push(lineText);
+      const allRuns: TextRun[] = [];
+      const lineTexts: string[] = [];
+      let maxFont = bodySize;
 
-      const maxFont = Math.max(...row.map((r) => r.fontSize));
+      for (let rIdx = 0; rIdx < el.rows.length; rIdx++) {
+        const row = el.rows[rIdx];
+        if (rIdx > 0) {
+          allRuns.push(
+            new TextRun({
+              text: ' ',
+              font: options.preserveFontsAndAlignment ? row[0].fontFamily : defaultFont,
+              bold: options.preserveFontsAndAlignment ? row[0].isBold : false,
+              italics: options.preserveFontsAndAlignment ? row[0].isItalic : false,
+              size: Math.max(10, Math.round(row[0].fontSize * 2 * fontScale)),
+            })
+          );
+        }
+        const { text, runs } = buildLineTextAndRuns(
+          row,
+          options.preserveFontsAndAlignment,
+          defaultFont,
+          fontScale
+        );
+        if (text) lineTexts.push(text);
+        allRuns.push(...runs);
+        for (const sp of row) {
+          if (sp.fontSize > maxFont) maxFont = sp.fontSize;
+        }
+      }
+
+      const fullParaText = lineTexts.join(' ').trim();
+      if (!fullParaText) continue;
+      if (previewChunks.length < 30) previewChunks.push(fullParaText);
+
+      const prev = elements[i - 1];
+      const beforeTwip = prev && prev.kind === 'table' ? 50 : 0;
+
       let afterTwip = 0;
       const next = elements[i + 1];
-      if (next && next.kind === 'row') {
-        const gapPt = row[0].y - next.spans[0].y;
-        const extraPt = Math.max(0, gapPt - maxFont * 1.18);
+      if (next && next.kind === 'para') {
+        const gapPt = el.bottomY - next.topY + maxFont;
+        const extraPt = Math.max(0, gapPt - maxFont * 1.15);
         afterTwip = Math.min(
-          isMultiColumn ? 44 : 100,
-          Math.round(extraPt * fontScale * PT_TO_TWIP * 0.48)
+          isMultiColumn ? 36 : 90,
+          Math.round(extraPt * fontScale * PT_TO_TWIP * 0.45)
         );
       }
       const lineTwip = Math.max(112, Math.round(maxFont * 1.12 * fontScale * PT_TO_TWIP));
 
       let alignment: (typeof AlignmentType)[keyof typeof AlignmentType] = AlignmentType.LEFT;
-      if (options.preserveFontsAndAlignment && !isMultiColumn) {
+      if (options.preserveFontsAndAlignment && !isMultiColumn && el.rows.length === 1) {
+        const row = el.rows[0];
         const firstX = row[0].x;
         const lastEnd = row[row.length - 1].x + row[row.length - 1].w;
         const center = (firstX + lastEnd) / 2;
@@ -1206,12 +1379,12 @@ function convertColumnContent(
         new Paragraph({
           alignment,
           spacing: {
-            before: 0,
+            before: beforeTwip,
             after: afterTwip,
             line: lineTwip,
             lineRule: LineRuleType.AT_LEAST,
           },
-          children: runs,
+          children: allRuns,
         })
       );
     }
