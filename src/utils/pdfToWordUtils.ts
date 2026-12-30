@@ -1079,7 +1079,7 @@ function buildBorderedWordTable(
       cells.push(
         new TableCell({
           width: { size: colPct[c], type: WidthType.PERCENTAGE },
-          margins: { top: 24, bottom: 24, left: 48, right: 48 },
+          margins: { top: 14, bottom: 14, left: 38, right: 38 },
           borders: {
             top: { style: BorderStyle.SINGLE, size: 4, color: '1E293B' },
             bottom: { style: BorderStyle.SINGLE, size: 4, color: '1E293B' },
@@ -1105,7 +1105,7 @@ function estimateColumnHeightPt(
   colSpans: PositionedSpan[],
   colImages: ExtractedImage[],
   colTables: DetectedTableGrid[],
-  colWidthPt: number,
+  actualColWidthPt: number,
   isMultiColumn: boolean
 ): number {
   const freeSpans = colSpans.filter(
@@ -1123,17 +1123,18 @@ function estimateColumnHeightPt(
   for (const row of rows) {
     const maxFont = Math.max(...row.map((r) => r.fontSize));
     const lineText = row.map((r) => r.text).join(' ');
-    const estWidthPt = lineText.length * maxFont * 0.48;
+    const estWidthPt = lineText.length * maxFont * 0.49;
     const wrappedLines = isMultiColumn
-      ? Math.max(1, Math.ceil(estWidthPt / Math.max(40, colWidthPt * 0.98)))
+      ? Math.max(1, Math.ceil(estWidthPt / Math.max(40, actualColWidthPt * 0.96)))
       : 1;
     totalPt += wrappedLines * (maxFont * 1.15);
   }
   for (const t of colTables) {
-    totalPt += (t.maxY - t.minY) + 4;
+    const rowCount = Math.max(1, t.yLines.length - 1);
+    totalPt += (t.maxY - t.minY) + rowCount * 2.8 + 4;
   }
   for (const img of colImages) {
-    const maxW = colWidthPt * 0.94;
+    const maxW = actualColWidthPt * 0.94;
     const scale = img.w > maxW ? maxW / img.w : 1;
     totalPt += img.h * scale + 5;
   }
@@ -1171,8 +1172,14 @@ function shouldMergeParagraphLines(
   const prevText = prevRow.map((s) => s.text).join(' ').trim();
   if (!curText || !prevText) return false;
 
-  // New numbered question, bullet list, underscore bullet, or indented block starts a new paragraph
-  if (/^(\d{1,3}\s*[.)]|__|•|-|\*)/.test(curText)) return false;
+  // New numbered question, bullet list, symbol/Wingdings bullet, underscore bullet, or indented block starts a new paragraph
+  if (
+    /^(\d{1,3}\s*[.)]|__|[\u2022\u2023\u25E6\u2043\u2219\u25AA\u25AB\u25BA\u2192\u27A2\u27A4\uE000-\uF8FF•\-–—*➢])/.test(
+      curText
+    )
+  ) {
+    return false;
+  }
   if (Math.abs(curRow[0].x - colContentLeft) > 12) return false;
 
   // If current line starts with a distinct bold/italic lead-in label (e.g. "Ans:", "Example:", "Text:")
@@ -1498,15 +1505,42 @@ export async function convertPdfToWord(
       const colCount = columnBands.length;
       if (colCount > maxColsDetected) maxColsDetected = colCount;
 
-      const marginTwip = colCount >= 3 ? 280 : colCount === 2 ? 400 : 600;
-      const colSpaceTwip = colCount >= 3 ? 160 : 260;
-      const printableHeightPt = Math.max(200, vp.height - (marginTwip * 2) / PT_TO_TWIP);
+      // Measure actual outer page margins from content bounds (clamped safely to match the PDF)
+      const allMinX = spans.length > 0 ? Math.min(...spans.map((s) => s.x)) : 20;
+      const allMaxX = spans.length > 0 ? Math.max(...spans.map((s) => s.x + s.w)) : vp.width - 20;
+      const allMinY = spans.length > 0 ? Math.min(...spans.map((s) => s.y)) : 20;
+      const allMaxY = spans.length > 0 ? Math.max(...spans.map((s) => s.y + s.h)) : vp.height - 20;
+
+      const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+      const leftMarginTwip = Math.round(
+        clamp(allMinX, colCount >= 3 ? 12 : 18, colCount >= 3 ? 34 : 56) * PT_TO_TWIP
+      );
+      const rightMarginTwip = Math.round(
+        clamp(vp.width - allMaxX, colCount >= 3 ? 12 : 18, colCount >= 3 ? 34 : 56) * PT_TO_TWIP
+      );
+      const topMarginTwip = Math.round(
+        clamp(vp.height - allMaxY - (colCount >= 3 ? 2 : 0), colCount >= 3 ? 14 : 20, colCount >= 3 ? 36 : 56) * PT_TO_TWIP
+      );
+      const bottomMarginTwip = Math.round(
+        clamp(allMinY - (colCount >= 3 ? 2 : 0), colCount >= 3 ? 14 : 20, colCount >= 3 ? 36 : 56) * PT_TO_TWIP
+      );
+      const colSpaceTwip = colCount >= 3 ? 220 : 280;
+
+      const printableHeightPt = Math.max(
+        200,
+        vp.height - (topMarginTwip + bottomMarginTwip) / PT_TO_TWIP
+      );
+      const actualColWidthPt =
+        (vp.width -
+          (leftMarginTwip + rightMarginTwip) / PT_TO_TWIP -
+          (colCount - 1) * (colSpaceTwip / PT_TO_TWIP)) /
+        colCount;
 
       const children: (Paragraph | Table)[] = [];
 
       if (colCount === 1) {
         const tables = detectBorderedTablesInColumn(graphics.hSegs, graphics.vSegs, columnBands[0]);
-        const estH = estimateColumnHeightPt(spans, pageImages, tables, columnBands[0].width, false);
+        const estH = estimateColumnHeightPt(spans, pageImages, tables, actualColWidthPt, false);
         const fitScale =
           estH > printableHeightPt * 0.94
             ? Math.max(0.76, (printableHeightPt * 0.92) / estH)
@@ -1515,7 +1549,7 @@ export async function convertPdfToWord(
           spans,
           pageImages,
           tables,
-          columnBands[0],
+          { left: 0, right: actualColWidthPt, width: actualColWidthPt },
           bodySize,
           pageDefaultFont,
           options,
@@ -1547,17 +1581,17 @@ export async function convertPdfToWord(
         }
 
         const maxColEstPt = Math.max(
-          ...columnBands.map((band, c) =>
+          ...columnBands.map((_, c) =>
             estimateColumnHeightPt(
               colSpansBuckets[c],
               colImgBuckets[c],
               colTableBuckets[c],
-              band.width,
+              actualColWidthPt,
               true
             )
           )
         );
-        const baseMultiScale = colCount >= 3 ? 0.93 : 0.96;
+        const baseMultiScale = colCount >= 3 ? 0.94 : 0.97;
         const fitScale =
           maxColEstPt > printableHeightPt * 0.92
             ? Math.max(0.72, Math.min(baseMultiScale, (printableHeightPt * 0.89) / maxColEstPt))
@@ -1571,7 +1605,7 @@ export async function convertPdfToWord(
             colSpansBuckets[c],
             colImgBuckets[c],
             colTableBuckets[c],
-            columnBands[c],
+            { left: columnBands[c].left, right: columnBands[c].right, width: actualColWidthPt },
             bodySize,
             pageDefaultFont,
             options,
@@ -1606,10 +1640,10 @@ export async function convertPdfToWord(
               orientation: isLandscape ? PageOrientation.LANDSCAPE : PageOrientation.PORTRAIT,
             },
             margin: {
-              top: marginTwip,
-              bottom: marginTwip,
-              left: marginTwip,
-              right: marginTwip,
+              top: topMarginTwip,
+              bottom: bottomMarginTwip,
+              left: leftMarginTwip,
+              right: rightMarginTwip,
             },
           },
           ...(colCount > 1 ? { column: { count: colCount, space: colSpaceTwip } } : {}),
