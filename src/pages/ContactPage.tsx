@@ -16,9 +16,9 @@ import {
   validateMessageAntiSpam,
 } from '../utils/emailValidator';
 
-// FormSubmit AJAX endpoint — delivers form messages without displaying the address in the UI.
-// Tip: After activating the first email from FormSubmit, replace this with the anonymous hash ID they email you.
-const CONTACT_ENDPOINT = 'https://formsubmit.co/ajax/mirajmiah964@gmail.com';
+// Same-origin Vercel serverless endpoint — keeps the recipient email 100% hidden
+// from the frontend UI and JS bundle while avoiding all browser CORS/ad-blocker errors.
+const CONTACT_ENDPOINT = '/api/contact';
 
 export function ContactPage() {
   const [name, setName] = useState('');
@@ -80,27 +80,22 @@ export function ContactPage() {
     setIsSending(true);
 
     try {
-      const formData = new FormData();
-      formData.append('name', name.trim());
-      formData.append('email', email.trim());
-      formData.append('topic', subject);
-      formData.append('message', message.trim());
-      formData.append('_subject', `[PixWeave] ${subject} from ${name.trim()}`);
-      formData.append('_replyto', email.trim());
-      formData.append('_template', 'table');
-      formData.append('_captcha', 'false');
-
-      // Using FormData avoids CORS preflight OPTIONS requests that fail with some networks/ad blockers
       const response = await fetch(CONTACT_ENDPOINT, {
         method: 'POST',
         headers: {
+          'Content-Type': 'application/json',
           Accept: 'application/json',
         },
-        body: formData,
+        body: JSON.stringify({
+          name: name.trim(),
+          email: email.trim(),
+          topic: subject,
+          message: message.trim(),
+        }),
       });
 
       const data = await response.json().catch(() => null);
-      if (!response.ok || data?.success === 'false') {
+      if (!response.ok || data?.success === false) {
         throw new Error(
           data?.message || 'Could not send your message right now. Please try again later.'
         );
@@ -112,9 +107,7 @@ export function ContactPage() {
     } catch (err) {
       const rawMsg = err instanceof Error ? err.message : '';
       if (rawMsg === 'Failed to fetch' || rawMsg.toLowerCase().includes('networkerror')) {
-        setError(
-          'Could not reach the mail service. Please check your internet connection (or temporarily pause any ad blocker) and try again.'
-        );
+        setError('Could not reach the server. Please check your internet connection and try again.');
       } else {
         setError(
           rawMsg || 'Could not send your message right now. Please try again in a moment.'
