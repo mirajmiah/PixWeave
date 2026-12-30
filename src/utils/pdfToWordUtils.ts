@@ -1219,6 +1219,19 @@ export async function convertPdfToWord(
       const stylesMap = (textContent as unknown as { styles?: Record<string, { fontFamily?: string }> }).styles;
 
       const spans: PositionedSpan[] = [];
+      // Filter horizontal segments that are TRUE underlines (not table borders):
+      // table borders touch vertical segments (vSegs) at corners/junctions; real underlines never do.
+      const trueUnderlineSegs = graphics.hSegs.filter((seg) => {
+        const len = seg.x2 - seg.x1;
+        if (len < 6) return false;
+        const touchesVertical = graphics.vSegs.some((v) => {
+          const nearX = Math.abs(v.x - seg.x1) <= 3 || Math.abs(v.x - seg.x2) <= 3 || (v.x >= seg.x1 - 2 && v.x <= seg.x2 + 2);
+          const nearY = seg.y >= v.y1 - 3 && seg.y <= v.y2 + 3;
+          return nearX && nearY;
+        });
+        return !touchesVertical;
+      });
+
       for (const item of textContent.items) {
         if (!('str' in item) || !item.str.trim()) continue;
         const t = item.transform;
@@ -1227,13 +1240,13 @@ export async function convertPdfToWord(
         const fontInfo = resolveFontInfo(page, String(item.fontName || ''), stylesMap);
         allFontFamilies.push(fontInfo.fontFamily);
 
-        // Detect real underline from thin horizontal PDF vector lines right below this span
+        // Detect real underline strictly below the text baseline (never above or inside table borders)
         const x = t[4];
         const y = t[5];
-        const isUnderline = graphics.hSegs.some((seg) => {
-          if (seg.y < y - 3.6 || seg.y > y + 0.9) return false;
+        const isUnderline = trueUnderlineSegs.some((seg) => {
+          if (seg.y < y - 2.3 || seg.y > y - 0.1) return false;
           const overlap = Math.min(seg.x2, x + w) - Math.max(seg.x1, x);
-          return overlap >= Math.min(w * 0.45, 8);
+          return overlap >= Math.max(4, w * 0.65);
         });
 
         spans.push({
