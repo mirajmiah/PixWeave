@@ -3,7 +3,6 @@ import {
   BorderStyle,
   ColumnBreak,
   Document,
-  HeadingLevel,
   ImageRun,
   LineRuleType,
   Packer,
@@ -14,6 +13,7 @@ import {
   TableCell,
   TableRow,
   TextRun,
+  UnderlineType,
   WidthType,
 } from 'docx';
 import * as pdfjsLib from 'pdfjs-dist';
@@ -61,24 +61,53 @@ interface PositionedSpan {
   w: number;
   h: number;
   fontSize: number;
+  fontFamily: string;
   isBold: boolean;
   isItalic: boolean;
-  isUnderline?: boolean;
+  isUnderline: boolean;
 }
 
 interface ExtractedImage {
   data: Uint8Array;
-  x: number; // PDF user-space minX
-  y: number; // PDF user-space minY (bottom)
-  maxY: number; // PDF user-space maxY (top)
-  w: number; // PDF user-space width (pt)
-  h: number; // PDF user-space height (pt)
+  x: number;
+  y: number; // minY (bottom)
+  maxY: number; // maxY (top)
+  w: number;
+  h: number;
 }
 
 interface ColumnBand {
   left: number;
   right: number;
   width: number;
+}
+
+interface HSeg {
+  x1: number;
+  x2: number;
+  y: number;
+}
+
+interface VSeg {
+  x: number;
+  y1: number;
+  y2: number;
+}
+
+interface BBox {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+interface DetectedTableGrid {
+  minX: number;
+  maxX: number;
+  minY: number; // bottom
+  maxY: number; // top
+  xLines: number[]; // sorted ascending
+  yLines: number[]; // sorted descending (top to bottom)
 }
 
 const PT_TO_TWIP = 20;
@@ -160,11 +189,71 @@ function applyMatrix(m: number[], x: number, y: number): [number, number] {
   return [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
 }
 
-interface BBox {
-  minX: number;
-  minY: number;
-  maxX: number;
-  maxY: number;
+/**
+ * Resolves the real PDF font descriptor (e.g., "BCDFEE+Aptos-BoldItalic")
+ * from pdf.js commonObjs — instead of the obfuscated internal ID "g_d0_f1".
+ */
+function resolveFontInfo(
+  page: pdfjsLib.PDFPageProxy,
+  fontId: string,
+  stylesMap: Record<string, { fontFamily?: string }> | undefined
+): { fontFamily: string; isBold: boolean; isItalic: boolean } {
+  let rawName = '';
+  try {
+    const obj = page.commonObjs.get(fontId) as
+      | { name?: string; bold?: boolean; italic?: boolean; fallbackName?: string }
+      | undefined;
+    if (obj) {
+      rawName = String(obj.name || '');
+      if (obj.bold) rawName += '-Bold';
+      if (obj.italic) rawName += '-Italic';
+    }
+  } catch {
+    // Font object not loaded yet; fall back to styles map
+  }
+
+  const styleFamily = String(stylesMap?.[fontId]?.fontFamily || '').toLowerCase();
+  const cleanRaw = rawName.replace(/^[A-Z]{6}\+/, '');
+  const lower = `${cleanRaw} ${fontId}`.toLowerCase();
+
+  const isBold =
+    lower.includes('bold') ||
+    lower.includes('black') ||
+    lower.includes('heavy') ||
+    lower.includes('demi') ||
+    lower.includes('semi') ||
+    lower.includes('extrab') ||
+    lower.includes('medi') ||
+    /(?:^|[-_,\s])(bd|b)(?:$|[-_,\s])/.test(lower);
+
+  const isItalic =
+    lower.includes('italic') ||
+    lower.includes('oblique') ||
+    lower.includes('slanted') ||
+    lower.includes('ital') ||
+    /(?:^|[-_,\s])(it|i)(?:$|[-_,\s])/.test(lower);
+
+  let fontFamily = 'Calibri'; // clean modern sans-serif default (never Times New Roman fallback)
+  if (lower.includes('aptos')) fontFamily = 'Aptos';
+  else if (lower.includes('calibri')) fontFamily = 'Calibri';
+  else if (lower.includes('arial') || lower.includes('helvetica') || lower.includes('nimbus sans'))
+    fontFamily = 'Arial';
+  else if (lower.includes('segoe')) fontFamily = 'Segoe UI';
+  else if (lower.includes('verdana')) fontFamily = 'Verdana';
+  else if (lower.includes('tahoma')) fontFamily = 'Tahoma';
+  else if (lower.includes('roboto')) fontFamily = 'Arial';
+  else if (lower.includes('times') || lower.includes('nimbus roman'))
+    fontFamily = 'Times New Roman';
+  else if (lower.includes('cambria')) fontFamily = 'Cambria';
+  else if (lower.includes('georgia')) fontFamily = 'Georgia';
+  else if (lower.includes('courier') || lower.includes('consolas') || lower.includes('mono'))
+    fontFamily = 'Courier New';
+  else if (styleFamily.includes('mono')) fontFamily = 'Courier New';
+  else if (styleFamily.includes('serif') && !styleFamily.includes('sans'))
+    fontFamily = 'Times New Roman';
+  else if (styleFamily.includes('sans')) fontFamily = 'Calibri';
+
+  return { fontFamily, isBold, isItalic };
 }
 
 function deduplicateBoxes(boxes: BBox[]): BBox[] {
@@ -188,16 +277,80 @@ function deduplicateBoxes(boxes: BBox[]): BBox[] {
   return kept;
 }
 
-async function extractPageImages(
+/**
+ * Single-pass operator-list analyzer: collects image bounding boxes,
+ * horizontal underline / border segments, and vertical table-border segments.
+ */
+async function analyzePageGraphics(
   page: pdfjsLib.PDFPageProxy,
   vp1: pdfjsLib.PageViewport
-): Promise<ExtractedImage[]> {
+): Promise<{
+  imageBoxes: BBox[];
+  hSegs: HSeg[];
+  vSegs: VSeg[];
+}> {
+  const rawImageBoxes: BBox[] = [];
+  const hSegs: HSeg[] = [];
+  const vSegs: VSeg[] = [];
+
+  const recordSegment = (p0: [number, number], p1: [number, number]) => {
+    const dx = Math.abs(p1[0] - p0[0]);
+    const dy = Math.abs(p1[1] - p0[1]);
+    if (dy <= 1.8 && dx >= 5) {
+      hSegs.push({
+        x1: Math.min(p0[0], p1[0]),
+        x2: Math.max(p0[0], p1[0]),
+        y: (p0[1] + p1[1]) / 2,
+      });
+    } else if (dx <= 1.8 && dy >= 5) {
+      vSegs.push({
+        x: (p0[0] + p1[0]) / 2,
+        y1: Math.min(p0[1], p1[1]),
+        y2: Math.max(p0[1], p1[1]),
+      });
+    }
+  };
+
+  const recordRect = (x: number, y: number, w: number, h: number, m: number[]) => {
+    const a = applyMatrix(m, x, y);
+    const b = applyMatrix(m, x + w, y);
+    const c = applyMatrix(m, x + w, y + h);
+    const d = applyMatrix(m, x, y + h);
+    const minX = Math.min(a[0], b[0], c[0], d[0]);
+    const maxX = Math.max(a[0], b[0], c[0], d[0]);
+    const minY = Math.min(a[1], b[1], c[1], d[1]);
+    const maxY = Math.max(a[1], b[1], c[1], d[1]);
+    const rw = maxX - minX;
+    const rh = maxY - minY;
+
+    // Ignore full-page background fills
+    if (rw > vp1.width * 0.96 && rh > vp1.height * 0.96) return;
+
+    if (rh <= 2.4 && rw >= 5) {
+      // Thin horizontal rule (underline or horizontal table border)
+      hSegs.push({ x1: minX, x2: maxX, y: (minY + maxY) / 2 });
+    } else if (rw <= 2.4 && rh >= 5) {
+      // Thin vertical rule (vertical table border)
+      vSegs.push({ x: (minX + maxX) / 2, y1: minY, y2: maxY });
+    } else if (rw >= 12 && rh >= 8) {
+      // Regular rectangle -> its 4 edges are table borders
+      hSegs.push({ x1: minX, x2: maxX, y: minY });
+      hSegs.push({ x1: minX, x2: maxX, y: maxY });
+      vSegs.push({ x: minX, y1: minY, y2: maxY });
+      vSegs.push({ x: maxX, y1: minY, y2: maxY });
+    }
+  };
+
   try {
     const opList = await page.getOperatorList();
     const ops = pdfjsLib.OPS;
     const ctmStack: number[][] = [];
     let ctm: number[] = [1, 0, 0, 1, 0, 0];
-    const rawBoxes: BBox[] = [];
+
+    let curX = 0;
+    let curY = 0;
+    let startX = 0;
+    let startY = 0;
 
     for (let i = 0; i < opList.fnArray.length; i++) {
       const fn = opList.fnArray[i];
@@ -210,11 +363,21 @@ async function extractPageImages(
         if (prev) ctm = prev;
       } else if (fn === ops.transform && Array.isArray(args) && args.length >= 6) {
         ctm = multiplyMatrix(ctm, args as number[]);
+      } else if (fn === ops.paintFormXObjectBegin) {
+        ctmStack.push([...ctm]);
+        if (Array.isArray(args) && Array.isArray(args[0]) && args[0].length >= 6) {
+          ctm = multiplyMatrix(ctm, args[0] as number[]);
+        }
+      } else if (fn === ops.paintFormXObjectEnd) {
+        const prev = ctmStack.pop();
+        if (prev) ctm = prev;
       } else if (
         fn === ops.paintImageXObject ||
         fn === ops.paintInlineImageXObject ||
         fn === ops.paintImageXObjectRepeat ||
-        fn === ops.paintImageMaskXObject
+        fn === ops.paintImageMaskXObject ||
+        fn === ops.paintImageMaskXObjectGroup ||
+        fn === ops.paintInlineImageXObjectGroup
       ) {
         const p0 = applyMatrix(ctm, 0, 0);
         const p1 = applyMatrix(ctm, 1, 0);
@@ -227,19 +390,96 @@ async function extractPageImages(
         const w = maxX - minX;
         const h = maxY - minY;
 
-        // Skip tiny icons/lines (< 18pt) and full-page background scans (> 95% of page)
-        if (w < 18 || h < 18) continue;
-        if (w > vp1.width * 0.95 && h > vp1.height * 0.95) continue;
-
-        rawBoxes.push({ minX, minY, maxX, maxY });
+        // Catch horizontal strip diagrams (h >= 10pt, w >= 28pt, area >= 350pt²)
+        // while skipping tiny bullet icons and full-page scans
+        if (w >= 28 && h >= 10 && w * h >= 350) {
+          if (!(w > vp1.width * 0.95 && h > vp1.height * 0.95)) {
+            rawImageBoxes.push({ minX, minY, maxX, maxY });
+          }
+        }
+      } else if (fn === ops.moveTo && Array.isArray(args) && args.length >= 2) {
+        curX = args[0] as number;
+        curY = args[1] as number;
+        startX = curX;
+        startY = curY;
+      } else if (fn === ops.lineTo && Array.isArray(args) && args.length >= 2) {
+        const nx = args[0] as number;
+        const ny = args[1] as number;
+        recordSegment(applyMatrix(ctm, curX, curY), applyMatrix(ctm, nx, ny));
+        curX = nx;
+        curY = ny;
+      } else if (fn === ops.closePath) {
+        recordSegment(applyMatrix(ctm, curX, curY), applyMatrix(ctm, startX, startY));
+        curX = startX;
+        curY = startY;
+      } else if (fn === ops.rectangle && Array.isArray(args) && args.length >= 4) {
+        recordRect(args[0] as number, args[1] as number, args[2] as number, args[3] as number, ctm);
+      } else if (fn === ops.constructPath && Array.isArray(args) && args.length >= 2) {
+        // pdf.js bundles path ops in args[0] and flat coordinates in args[1]
+        const subOps = args[0] as number[] | undefined;
+        const subArgs = args[1] as number[] | undefined;
+        if (Array.isArray(subOps) && Array.isArray(subArgs)) {
+          let ai = 0;
+          let px = 0;
+          let py = 0;
+          let sx = 0;
+          let sy = 0;
+          for (const sop of subOps) {
+            if (sop === ops.moveTo) {
+              px = subArgs[ai++];
+              py = subArgs[ai++];
+              sx = px;
+              sy = py;
+            } else if (sop === ops.lineTo) {
+              const nx = subArgs[ai++];
+              const ny = subArgs[ai++];
+              recordSegment(applyMatrix(ctm, px, py), applyMatrix(ctm, nx, ny));
+              px = nx;
+              py = ny;
+            } else if (sop === ops.curveTo) {
+              ai += 4;
+              px = subArgs[ai++];
+              py = subArgs[ai++];
+            } else if (sop === ops.curveTo2 || sop === ops.curveTo3) {
+              ai += 2;
+              px = subArgs[ai++];
+              py = subArgs[ai++];
+            } else if (sop === ops.closePath) {
+              recordSegment(applyMatrix(ctm, px, py), applyMatrix(ctm, sx, sy));
+              px = sx;
+              py = sy;
+            } else if (sop === ops.rectangle) {
+              const rx = subArgs[ai++];
+              const ry = subArgs[ai++];
+              const rw = subArgs[ai++];
+              const rh = subArgs[ai++];
+              recordRect(rx, ry, rw, rh, ctm);
+            }
+          }
+        }
       }
     }
+  } catch {
+    // non-fatal
+  }
 
-    const boxes = deduplicateBoxes(rawBoxes);
-    if (boxes.length === 0) return [];
+  return {
+    imageBoxes: deduplicateBoxes(rawImageBoxes),
+    hSegs,
+    vSegs,
+  };
+}
 
-    // Render page once at crisp resolution so diagrams keep labels, shadows, and colors
-    const renderScale = Math.min(2.4, 1800 / Math.max(vp1.width, vp1.height, 1));
+async function renderExtractedImages(
+  page: pdfjsLib.PDFPageProxy,
+  vp1: pdfjsLib.PageViewport,
+  boxes: BBox[]
+): Promise<ExtractedImage[]> {
+  if (boxes.length === 0) return [];
+  const extracted: ExtractedImage[] = [];
+
+  try {
+    const renderScale = Math.min(2.5, 1900 / Math.max(vp1.width, vp1.height, 1));
     const renderVp = page.getViewport({ scale: renderScale });
     const fullCanvas = document.createElement('canvas');
     fullCanvas.width = Math.max(1, Math.round(renderVp.width));
@@ -251,9 +491,8 @@ async function extractPageImages(
     fullCtx.fillRect(0, 0, fullCanvas.width, fullCanvas.height);
     await page.render({ canvas: fullCanvas, canvasContext: fullCtx, viewport: renderVp }).promise;
 
-    const extracted: ExtractedImage[] = [];
+    const vpT = renderVp.transform;
     for (const box of boxes) {
-      const vpT = renderVp.transform;
       const c0 = applyMatrix(vpT, box.minX, box.minY);
       const c1 = applyMatrix(vpT, box.maxX, box.maxY);
       const sx = Math.max(0, Math.floor(Math.min(c0[0], c1[0])));
@@ -288,16 +527,128 @@ async function extractPageImages(
 
     fullCanvas.width = 0;
     fullCanvas.height = 0;
-    return extracted;
   } catch {
-    return [];
+    // non-fatal
   }
+
+  return extracted;
+}
+
+function clusterValues(vals: number[], tol = 3): number[] {
+  if (vals.length === 0) return [];
+  const sorted = [...vals].sort((a, b) => a - b);
+  const clusters: number[][] = [[sorted[0]]];
+  for (let i = 1; i < sorted.length; i++) {
+    const last = clusters[clusters.length - 1];
+    if (sorted[i] - last[last.length - 1] <= tol) {
+      last.push(sorted[i]);
+    } else {
+      clusters.push([sorted[i]]);
+    }
+  }
+  return clusters.map((c) => c.reduce((a, b) => a + b, 0) / c.length);
 }
 
 /**
- * Detects real vertical whitespace gutters across the page to split
- * 1-, 2-, or 3-column layouts reliably (ignores full-width titles).
+ * Detects real bordered PDF tables inside a column using vector H/V segments.
+ * Connected overlapping segments form discrete table grids — zero split rows!
  */
+function detectBorderedTablesInColumn(
+  hSegs: HSeg[],
+  vSegs: VSeg[],
+  colBand: ColumnBand
+): DetectedTableGrid[] {
+  const colH = hSegs.filter(
+    (h) =>
+      h.x2 - h.x1 >= 18 &&
+      (h.x1 + h.x2) / 2 >= colBand.left - 4 &&
+      (h.x1 + h.x2) / 2 <= colBand.right + 4
+  );
+  const colV = vSegs.filter(
+    (v) =>
+      v.y2 - v.y1 >= 8 &&
+      v.x >= colBand.left - 4 &&
+      v.x <= colBand.right + 4
+  );
+  if (colH.length < 3 || colV.length < 3) return [];
+
+  // Build bounding rects of all connected H/V segment components
+  interface SegItem {
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+    isH: boolean;
+    h?: HSeg;
+    v?: VSeg;
+  }
+  const items: SegItem[] = [
+    ...colH.map((h) => ({ minX: h.x1, maxX: h.x2, minY: h.y - 2, maxY: h.y + 2, isH: true, h })),
+    ...colV.map((v) => ({ minX: v.x - 2, maxX: v.x + 2, minY: v.y1, maxY: v.y2, isH: false, v })),
+  ];
+
+  const parent = items.map((_, i) => i);
+  const find = (x: number): number => {
+    while (parent[x] !== x) {
+      parent[x] = parent[parent[x]];
+      x = parent[x];
+    }
+    return x;
+  };
+  const union = (a: number, b: number) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[ra] = rb;
+  };
+
+  for (let i = 0; i < items.length; i++) {
+    const a = items[i];
+    for (let j = i + 1; j < items.length; j++) {
+      const b = items[j];
+      const touchX = a.maxX + 3 >= b.minX && b.maxX + 3 >= a.minX;
+      const touchY = a.maxY + 3 >= b.minY && b.maxY + 3 >= a.minY;
+      if (touchX && touchY) union(i, j);
+    }
+  }
+
+  const comps = new Map<number, SegItem[]>();
+  for (let i = 0; i < items.length; i++) {
+    const r = find(i);
+    if (!comps.has(r)) comps.set(r, []);
+    comps.get(r)!.push(items[i]);
+  }
+
+  const tables: DetectedTableGrid[] = [];
+  for (const list of comps.values()) {
+    const hs = list.filter((it) => it.isH && it.h).map((it) => it.h!);
+    const vs = list.filter((it) => !it.isH && it.v).map((it) => it.v!);
+    if (hs.length < 3 || vs.length < 3) continue;
+
+    const minX = Math.min(...hs.map((h) => h.x1), ...vs.map((v) => v.x));
+    const maxX = Math.max(...hs.map((h) => h.x2), ...vs.map((v) => v.x));
+    const minY = Math.min(...hs.map((h) => h.y), ...vs.map((v) => v.y1));
+    const maxY = Math.max(...hs.map((h) => h.y), ...vs.map((v) => v.y2));
+    if (maxX - minX < 50 || maxY - minY < 18) continue;
+
+    // Only keep grid lines that span a meaningful fraction of the table
+    const xLines = clusterValues(
+      vs.filter((v) => v.y2 - v.y1 >= 8).map((v) => v.x),
+      3.5
+    ).sort((a, b) => a - b);
+
+    const yLines = clusterValues(
+      hs.filter((h) => h.x2 - h.x1 >= (maxX - minX) * 0.45).map((h) => h.y),
+      3.5
+    ).sort((a, b) => b - a); // descending (top -> bottom)
+
+    if (xLines.length >= 3 && yLines.length >= 3) {
+      tables.push({ minX: xLines[0], maxX: xLines[xLines.length - 1], minY: yLines[yLines.length - 1], maxY: yLines[0], xLines, yLines });
+    }
+  }
+
+  return tables.sort((a, b) => b.maxY - a.maxY);
+}
+
 function detectColumnBands(
   spans: PositionedSpan[],
   images: ExtractedImage[],
@@ -311,7 +662,6 @@ function detectColumnBands(
 
   for (const s of spans) {
     if (!s.text.trim()) continue;
-    // Ignore very wide spans (e.g., full-page headers/titles) when finding gutters
     if (s.w > pageWidth * 0.58) continue;
     const start = Math.max(0, Math.min(buckets - 1, Math.floor((s.x / pageWidth) * buckets)));
     const end = Math.max(
@@ -331,7 +681,6 @@ function detectColumnBands(
     for (let b = start; b <= end; b++) hits[b] += 3;
   }
 
-  // Find actual content X bounds to ignore outer page margins
   let contentStart = 0;
   let contentEnd = buckets - 1;
   while (contentStart < buckets && hits[contentStart] === 0) contentStart++;
@@ -339,16 +688,11 @@ function detectColumnBands(
   const contentWidth = contentEnd - contentStart + 1;
   if (contentWidth < 30) return defaultBand;
 
-  // Threshold for gutter bucket: empty or at most 1 stray overlapping char
   const isGutter = (b: number) => hits[b] <= 1;
-
-  // Find contiguous vertical gutter runs strictly inside content area (18%..82%)
   const minScan = contentStart + Math.floor(contentWidth * 0.18);
   const maxScan = contentStart + Math.floor(contentWidth * 0.82);
 
   interface Gutter {
-    start: number;
-    end: number;
     mid: number;
     width: number;
     frac: number;
@@ -361,12 +705,9 @@ function detectColumnBands(
       while (b <= maxScan && isGutter(b)) b++;
       const gEnd = b - 1;
       const gWidth = gEnd - gStart + 1;
-      // Require a clear vertical gutter (at least ~1.6% of page width)
       if (gWidth >= 2) {
         const mid = (gStart + gEnd + 1) / 2;
         gutters.push({
-          start: gStart,
-          end: gEnd,
           mid,
           width: gWidth,
           frac: (mid - contentStart) / contentWidth,
@@ -379,7 +720,6 @@ function detectColumnBands(
 
   if (gutters.length === 0) return defaultBand;
 
-  // Check for 3-column layout: one strong gutter near ~1/3 (0.24..0.44) and one near ~2/3 (0.56..0.76)
   const leftThird = gutters
     .filter((g) => g.frac >= 0.24 && g.frac <= 0.44)
     .sort((a, b) => b.width - a.width)[0];
@@ -397,13 +737,11 @@ function detectColumnBands(
     ];
   }
 
-  // Check for 2-column layout: one strong gutter near center (0.38..0.62)
   const centerGutter = gutters
     .filter((g) => g.frac >= 0.38 && g.frac <= 0.62)
     .sort((a, b) => b.width - a.width)[0];
 
   if (centerGutter) {
-    // Make sure this isn't just a narrow two-column table: verify BOTH halves have substantial vertical span count
     const midX = (centerGutter.mid / buckets) * pageWidth;
     const leftCount = spans.filter((s) => s.x + s.w / 2 < midX).length;
     const rightCount = spans.filter((s) => s.x + s.w / 2 >= midX).length;
@@ -424,7 +762,7 @@ function groupSpansIntoRows(spans: PositionedSpan[]): PositionedSpan[][] {
 
   for (const s of sorted) {
     const lastRow = rows[rows.length - 1];
-    if (lastRow && Math.abs(lastRow[0].y - s.y) <= Math.max(2.5, s.fontSize * 0.42)) {
+    if (lastRow && Math.abs(lastRow[0].y - s.y) <= Math.max(2.4, s.fontSize * 0.42)) {
       lastRow.push(s);
     } else {
       rows.push([s]);
@@ -437,35 +775,10 @@ function groupSpansIntoRows(spans: PositionedSpan[]): PositionedSpan[][] {
   return rows;
 }
 
-function splitRowIntoCells(row: PositionedSpan[], isNarrowColumn: boolean): PositionedSpan[][] {
-  if (row.length <= 1) return [row];
-  const cells: PositionedSpan[][] = [];
-  let current: PositionedSpan[] = [row[0]];
-  for (let i = 1; i < row.length; i++) {
-    const prev = row[i - 1];
-    const cur = row[i];
-    const gap = cur.x - (prev.x + prev.w);
-    const minGap = isNarrowColumn
-      ? Math.max(8, Math.min(prev.fontSize, cur.fontSize) * 1.15)
-      : Math.max(16, Math.min(prev.fontSize, cur.fontSize) * 1.8);
-    if (gap > minGap) {
-      cells.push(current);
-      current = [cur];
-    } else {
-      current.push(cur);
-    }
-  }
-  cells.push(current);
-  return cells;
-}
-
-/**
- * Joins consecutive spans on the same line with accurate spacing,
- * preventing both merged words ("thecomponents") and double spaces.
- */
 function buildLineTextAndRuns(
   spans: PositionedSpan[],
   preserveFormatting: boolean,
+  defaultFont: string,
   fontScale = 1
 ): { text: string; runs: TextRun[] } {
   const runs: TextRun[] = [];
@@ -488,8 +801,10 @@ function buildLineTextAndRuns(
     runs.push(
       new TextRun({
         text: piece,
+        font: preserveFormatting ? sp.fontFamily : defaultFont,
         bold: preserveFormatting ? sp.isBold : false,
         italics: preserveFormatting ? sp.isItalic : false,
+        underline: preserveFormatting && sp.isUnderline ? { type: UnderlineType.SINGLE } : undefined,
         size: Math.max(10, Math.round(sp.fontSize * 2 * fontScale)),
       })
     );
@@ -507,12 +822,27 @@ function median(values: number[]): number {
   return s[Math.floor(s.length / 2)];
 }
 
+function modeString(values: string[], fallback: string): string {
+  if (values.length === 0) return fallback;
+  const counts = new Map<string, number>();
+  for (const v of values) counts.set(v, (counts.get(v) || 0) + 1);
+  let best = fallback;
+  let bestCount = 0;
+  for (const [k, c] of counts.entries()) {
+    if (c > bestCount) {
+      best = k;
+      bestCount = c;
+    }
+  }
+  return best;
+}
+
 function createImageParagraph(
   img: ExtractedImage,
   maxColWidthPt: number,
   fontScale = 1
 ): Paragraph {
-  const maxWidthPx = Math.max(36, maxColWidthPt * PT_TO_PX * 0.92 * fontScale);
+  const maxWidthPx = Math.max(36, maxColWidthPt * PT_TO_PX * 0.94 * fontScale);
   const naturalWidthPx = Math.max(16, img.w * PT_TO_PX * fontScale);
   const naturalHeightPx = Math.max(16, img.h * PT_TO_PX * fontScale);
   const scale = naturalWidthPx > maxWidthPx ? maxWidthPx / naturalWidthPx : 1;
@@ -533,160 +863,215 @@ function createImageParagraph(
   });
 }
 
+function buildBorderedWordTable(
+  grid: DetectedTableGrid,
+  tableSpans: PositionedSpan[],
+  bodySize: number,
+  defaultFont: string,
+  options: PdfToWordOptions,
+  fontScale: number
+): Table {
+  const colCount = grid.xLines.length - 1;
+  const rowCount = grid.yLines.length - 1;
+  const totalW = Math.max(1, grid.maxX - grid.minX);
+  const colPct = grid.xLines.slice(0, -1).map((x, idx) =>
+    Math.max(8, Math.round(((grid.xLines[idx + 1] - x) / totalW) * 100))
+  );
+
+  const tableRows: TableRow[] = [];
+  for (let r = 0; r < rowCount; r++) {
+    const topY = grid.yLines[r];
+    const botY = grid.yLines[r + 1];
+    const cells: TableCell[] = [];
+
+    for (let c = 0; c < colCount; c++) {
+      const leftX = grid.xLines[c];
+      const rightX = grid.xLines[c + 1];
+      const cellSpans = tableSpans.filter((s) => {
+        const cx = s.x + s.w / 2;
+        const cy = s.y + s.h * 0.4;
+        return cx >= leftX - 1 && cx <= rightX + 1 && cy <= topY + 2 && cy >= botY - 2;
+      });
+
+      const cellRows = groupSpansIntoRows(cellSpans);
+      const cellParagraphs =
+        cellRows.length > 0
+          ? cellRows.map((cRow) => {
+              const { runs } = buildLineTextAndRuns(
+                cRow,
+                options.preserveFontsAndAlignment,
+                defaultFont,
+                fontScale
+              );
+              return new Paragraph({
+                spacing: {
+                  before: 0,
+                  after: 0,
+                  line: Math.max(110, Math.round(bodySize * 1.12 * fontScale * PT_TO_TWIP)),
+                  lineRule: LineRuleType.AT_LEAST,
+                },
+                children: runs,
+              });
+            })
+          : [new Paragraph({ spacing: { before: 0, after: 0 } })];
+
+      cells.push(
+        new TableCell({
+          width: { size: colPct[c], type: WidthType.PERCENTAGE },
+          margins: { top: 24, bottom: 24, left: 48, right: 48 },
+          borders: {
+            top: { style: BorderStyle.SINGLE, size: 4, color: '475569' },
+            bottom: { style: BorderStyle.SINGLE, size: 4, color: '475569' },
+            left: { style: BorderStyle.SINGLE, size: 4, color: '475569' },
+            right: { style: BorderStyle.SINGLE, size: 4, color: '475569' },
+          },
+          children: cellParagraphs,
+        })
+      );
+    }
+
+    tableRows.push(new TableRow({ children: cells }));
+  }
+
+  return new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    rows: tableRows,
+  });
+}
+
 function estimateColumnHeightPt(
   colSpans: PositionedSpan[],
   colImages: ExtractedImage[],
+  colTables: DetectedTableGrid[],
   colWidthPt: number,
   isMultiColumn: boolean
 ): number {
-  const rows = groupSpansIntoRows(colSpans);
+  const freeSpans = colSpans.filter(
+    (s) =>
+      !colTables.some(
+        (t) =>
+          s.x + s.w / 2 >= t.minX - 2 &&
+          s.x + s.w / 2 <= t.maxX + 2 &&
+          s.y + s.h * 0.4 <= t.maxY + 2 &&
+          s.y + s.h * 0.4 >= t.minY - 2
+      )
+  );
+  const rows = groupSpansIntoRows(freeSpans);
   let totalPt = 0;
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i];
+  for (const row of rows) {
     const maxFont = Math.max(...row.map((r) => r.fontSize));
     const lineText = row.map((r) => r.text).join(' ');
-    // Rough wrap estimate: Word fonts can be ~8% wider than embedded PDF fonts
-    const estWidthPt = lineText.length * maxFont * 0.52;
+    const estWidthPt = lineText.length * maxFont * 0.48;
     const wrappedLines = isMultiColumn
-      ? Math.max(1, Math.ceil(estWidthPt / Math.max(40, colWidthPt * 0.96)))
+      ? Math.max(1, Math.ceil(estWidthPt / Math.max(40, colWidthPt * 0.98)))
       : 1;
-    totalPt += wrappedLines * (maxFont * 1.18);
+    totalPt += wrappedLines * (maxFont * 1.15);
+  }
+  for (const t of colTables) {
+    totalPt += (t.maxY - t.minY) + 4;
   }
   for (const img of colImages) {
-    const maxW = colWidthPt * 0.92;
+    const maxW = colWidthPt * 0.94;
     const scale = img.w > maxW ? maxW / img.w : 1;
-    totalPt += img.h * scale + 6;
+    totalPt += img.h * scale + 5;
   }
   return totalPt;
 }
 
+type ColElement =
+  | { kind: 'row'; y: number; spans: PositionedSpan[] }
+  | { kind: 'table'; y: number; grid: DetectedTableGrid; spans: PositionedSpan[] }
+  | { kind: 'image'; y: number; img: ExtractedImage };
+
 function convertColumnContent(
   colSpans: PositionedSpan[],
   colImages: ExtractedImage[],
+  colTables: DetectedTableGrid[],
   colBand: ColumnBand,
   bodySize: number,
+  defaultFont: string,
   options: PdfToWordOptions,
   isMultiColumn: boolean,
   previewChunks: string[],
   fontScale = 1
 ): { children: (Paragraph | Table)[]; tablesFound: number } {
   const children: (Paragraph | Table)[] = [];
-  let tablesFound = 0;
+  const tablesFound = options.mode === 'layout' && options.preserveTables ? colTables.length : 0;
 
-  const rows = groupSpansIntoRows(colSpans);
-  const sortedImages = [...colImages].sort((a, b) => b.maxY - a.maxY);
-  let imgIdx = 0;
+  const activeTables =
+    options.mode === 'layout' && options.preserveTables ? colTables : [];
 
-  const flushImagesAbove = (thresholdY: number) => {
-    while (imgIdx < sortedImages.length && sortedImages[imgIdx].maxY >= thresholdY) {
-      children.push(createImageParagraph(sortedImages[imgIdx], colBand.width, fontScale));
-      imgIdx++;
-    }
-  };
+  // Separate spans belonging to real bordered tables vs free text
+  const tableSpanBuckets: PositionedSpan[][] = activeTables.map(() => []);
+  const freeSpans: PositionedSpan[] = [];
 
-  let i = 0;
-  while (i < rows.length) {
-    const row = rows[i];
-    const rowTopY = row[0].y + row[0].h;
-
-    // Emit any diagram/image that appeared above this row in the exact same column
-    flushImagesAbove(rowTopY);
-
-    const rowCells =
-      options.mode === 'layout' && options.preserveTables
-        ? splitRowIntoCells(row, isMultiColumn)
-        : [row];
-
-    // Detect consecutive multi-cell rows -> emit a real editable Word Table
-    // (works in BOTH single-column AND inside each column of 2/3-column pages!)
-    if (options.mode === 'layout' && options.preserveTables && rowCells.length >= 2) {
-      const tableRowsData: PositionedSpan[][][] = [rowCells];
-      let j = i + 1;
-      while (j < rows.length) {
-        // Don't merge rows separated by an image or huge vertical gap
-        const prevRowY = rows[j - 1][0].y;
-        const curRowY = rows[j][0].y;
-        if (prevRowY - curRowY > Math.max(26, bodySize * 3.0)) break;
-
-        const nextCells = splitRowIntoCells(rows[j], isMultiColumn);
-        if (nextCells.length >= 2 && Math.abs(nextCells.length - rowCells.length) <= 1) {
-          tableRowsData.push(nextCells);
-          j++;
-        } else {
-          break;
-        }
-      }
-
-      if (tableRowsData.length >= 2) {
-        tablesFound++;
-        const colCount = Math.max(...tableRowsData.map((r) => r.length));
-        const tableRows = tableRowsData.map((rCells) => {
-          const cells: TableCell[] = [];
-          for (let c = 0; c < colCount; c++) {
-            const cellSpans = rCells[c] || [];
-            const { runs } = buildLineTextAndRuns(
-              cellSpans,
-              options.preserveFontsAndAlignment,
-              fontScale
-            );
-            cells.push(
-              new TableCell({
-                width: { size: Math.floor(100 / colCount), type: WidthType.PERCENTAGE },
-                margins: { top: 20, bottom: 20, left: 40, right: 40 },
-                borders: {
-                  top: { style: BorderStyle.SINGLE, size: 4, color: '94A3B8' },
-                  bottom: { style: BorderStyle.SINGLE, size: 4, color: '94A3B8' },
-                  left: { style: BorderStyle.SINGLE, size: 4, color: '94A3B8' },
-                  right: { style: BorderStyle.SINGLE, size: 4, color: '94A3B8' },
-                },
-                children: [
-                  new Paragraph({
-                    spacing: { before: 0, after: 0, line: Math.round(bodySize * 1.12 * fontScale * PT_TO_TWIP), lineRule: LineRuleType.AT_LEAST },
-                    children: runs,
-                  }),
-                ],
-              })
-            );
-          }
-          return new TableRow({ children: cells });
-        });
-
-        children.push(
-          new Table({
-            width: { size: 100, type: WidthType.PERCENTAGE },
-            rows: tableRows,
-          })
-        );
-        i = j;
-        continue;
+  for (const s of colSpans) {
+    const cx = s.x + s.w / 2;
+    const cy = s.y + s.h * 0.4;
+    let matched = -1;
+    for (let t = 0; t < activeTables.length; t++) {
+      const g = activeTables[t];
+      if (cx >= g.minX - 2 && cx <= g.maxX + 2 && cy <= g.maxY + 2 && cy >= g.minY - 2) {
+        matched = t;
+        break;
       }
     }
+    if (matched >= 0) tableSpanBuckets[matched].push(s);
+    else freeSpans.push(s);
+  }
 
-    // Normal paragraph row with exact vertical spacing matching the PDF
-    const { text: lineText, runs } = buildLineTextAndRuns(
-      row,
-      options.preserveFontsAndAlignment,
-      fontScale
-    );
-    if (lineText) {
+  // Build ordered vertical stream of text rows, bordered tables, and images
+  const elements: ColElement[] = [];
+  const freeRows = groupSpansIntoRows(freeSpans);
+  for (const r of freeRows) {
+    elements.push({ kind: 'row', y: r[0].y + r[0].h, spans: r });
+  }
+  for (let t = 0; t < activeTables.length; t++) {
+    elements.push({
+      kind: 'table',
+      y: activeTables[t].maxY,
+      grid: activeTables[t],
+      spans: tableSpanBuckets[t],
+    });
+  }
+  for (const img of colImages) {
+    elements.push({ kind: 'image', y: img.maxY, img });
+  }
+
+  elements.sort((a, b) => b.y - a.y);
+
+  for (let i = 0; i < elements.length; i++) {
+    const el = elements[i];
+
+    if (el.kind === 'image') {
+      children.push(createImageParagraph(el.img, colBand.width, fontScale));
+    } else if (el.kind === 'table') {
+      children.push(
+        buildBorderedWordTable(el.grid, el.spans, bodySize, defaultFont, options, fontScale)
+      );
+    } else {
+      const row = el.spans;
+      const { text: lineText, runs } = buildLineTextAndRuns(
+        row,
+        options.preserveFontsAndAlignment,
+        defaultFont,
+        fontScale
+      );
+      if (!lineText) continue;
       if (previewChunks.length < 30) previewChunks.push(lineText);
 
       const maxFont = Math.max(...row.map((r) => r.fontSize));
-      let heading: (typeof HeadingLevel)[keyof typeof HeadingLevel] | undefined;
-      if (!isMultiColumn) {
-        if (maxFont >= bodySize * 1.45) heading = HeadingLevel.HEADING_1;
-        else if (maxFont >= bodySize * 1.2) heading = HeadingLevel.HEADING_2;
-      }
-
-      // Compute compact spacing based on actual gap to next row in PDF
       let afterTwip = 0;
-      if (i + 1 < rows.length) {
-        const gapPt = row[0].y - rows[i + 1][0].y;
+      const next = elements[i + 1];
+      if (next && next.kind === 'row') {
+        const gapPt = row[0].y - next.spans[0].y;
         const extraPt = Math.max(0, gapPt - maxFont * 1.18);
-        afterTwip = Math.min(isMultiColumn ? 60 : 120, Math.round(extraPt * fontScale * PT_TO_TWIP * 0.55));
+        afterTwip = Math.min(
+          isMultiColumn ? 44 : 100,
+          Math.round(extraPt * fontScale * PT_TO_TWIP * 0.48)
+        );
       }
-
-      const lineTwip = Math.max(120, Math.round(maxFont * 1.12 * fontScale * PT_TO_TWIP));
+      const lineTwip = Math.max(112, Math.round(maxFont * 1.12 * fontScale * PT_TO_TWIP));
 
       let alignment: (typeof AlignmentType)[keyof typeof AlignmentType] = AlignmentType.LEFT;
       if (options.preserveFontsAndAlignment && !isMultiColumn) {
@@ -702,7 +1087,6 @@ function convertColumnContent(
 
       children.push(
         new Paragraph({
-          heading,
           alignment,
           spacing: {
             before: 0,
@@ -714,11 +1098,7 @@ function convertColumnContent(
         })
       );
     }
-    i++;
   }
-
-  // Flush any remaining images at the bottom of the column
-  flushImagesAbove(-Infinity);
 
   return { children, tablesFound };
 }
@@ -750,6 +1130,7 @@ export async function convertPdfToWord(
   let maxColsDetected = 1;
   let totalTablesDetected = 0;
   let totalImagesDetected = 0;
+  const allFontFamilies: string[] = [];
   const previewChunks: string[] = [];
 
   try {
@@ -757,39 +1138,55 @@ export async function convertPdfToWord(
       onProgress?.(p, pdfDoc.numPages, `Converting page ${p} of ${pdfDoc.numPages}`);
       const page = await pdfDoc.getPage(p);
       const vp = page.getViewport({ scale: 1 });
+
+      // Load operator list first so font descriptors are guaranteed to be populated in commonObjs
+      const graphics = await analyzePageGraphics(page, vp);
       const textContent = await page.getTextContent();
+      const stylesMap = (textContent as unknown as { styles?: Record<string, { fontFamily?: string }> }).styles;
 
       const spans: PositionedSpan[] = [];
       for (const item of textContent.items) {
-        if (!('str' in item) || item.str.length === 0) continue;
-        // Skip empty whitespace-only items; spacing is reconstructed accurately from X gaps
-        if (!item.str.trim()) continue;
+        if (!('str' in item) || !item.str.trim()) continue;
         const t = item.transform;
         const fontSize = Math.max(5.5, Math.hypot(t[0], t[1]) || item.height || 11);
-        const fontName = String(item.fontName || '').toLowerCase();
+        const w = item.width || item.str.length * fontSize * 0.5;
+        const fontInfo = resolveFontInfo(page, String(item.fontName || ''), stylesMap);
+        allFontFamilies.push(fontInfo.fontFamily);
+
+        // Detect real underline from thin horizontal PDF vector lines right below this span
+        const x = t[4];
+        const y = t[5];
+        const isUnderline = graphics.hSegs.some((seg) => {
+          if (seg.y < y - 3.6 || seg.y > y + 0.9) return false;
+          const overlap = Math.min(seg.x2, x + w) - Math.max(seg.x1, x);
+          return overlap >= Math.min(w * 0.45, 8);
+        });
+
         spans.push({
           text: item.str,
-          x: t[4],
-          y: t[5],
-          w: item.width || item.str.length * fontSize * 0.5,
+          x,
+          y,
+          w,
           h: fontSize,
           fontSize,
-          isBold:
-            fontName.includes('bold') ||
-            fontName.includes('black') ||
-            fontName.includes('heavy') ||
-            fontName.includes('medi') ||
-            fontName.includes('semi'),
-          isItalic: fontName.includes('italic') || fontName.includes('oblique'),
+          fontFamily: fontInfo.fontFamily,
+          isBold: fontInfo.isBold,
+          isItalic: fontInfo.isItalic,
+          isUnderline,
         });
       }
 
-      // Extract real embedded images & diagrams with their exact bounding boxes
-      const pageImages =
-        options.preserveImages ? await extractPageImages(page, vp) : [];
+      const pageImages = options.preserveImages
+        ? await renderExtractedImages(page, vp, graphics.imageBoxes)
+        : [];
       totalImagesDetected += pageImages.length;
 
       const bodySize = median(spans.map((s) => s.fontSize));
+      const pageDefaultFont = modeString(
+        spans.map((s) => s.fontFamily),
+        'Calibri'
+      );
+
       const columnBands =
         options.mode === 'layout' && options.preserveColumns
           ? detectColumnBands(spans, pageImages, vp.width)
@@ -798,7 +1195,6 @@ export async function convertPdfToWord(
       const colCount = columnBands.length;
       if (colCount > maxColsDetected) maxColsDetected = colCount;
 
-      // Use tighter margins for multi-column pages so columns fit on 1 Word page without spilling
       const marginTwip = colCount >= 3 ? 280 : colCount === 2 ? 400 : 600;
       const colSpaceTwip = colCount >= 3 ? 160 : 260;
       const printableHeightPt = Math.max(200, vp.height - (marginTwip * 2) / PT_TO_TWIP);
@@ -806,15 +1202,19 @@ export async function convertPdfToWord(
       const children: (Paragraph | Table)[] = [];
 
       if (colCount === 1) {
-        const estH = estimateColumnHeightPt(spans, pageImages, columnBands[0].width, false);
-        const fitScale = estH > printableHeightPt * 0.94
-          ? Math.max(0.76, (printableHeightPt * 0.92) / estH)
-          : 1;
+        const tables = detectBorderedTablesInColumn(graphics.hSegs, graphics.vSegs, columnBands[0]);
+        const estH = estimateColumnHeightPt(spans, pageImages, tables, columnBands[0].width, false);
+        const fitScale =
+          estH > printableHeightPt * 0.94
+            ? Math.max(0.76, (printableHeightPt * 0.92) / estH)
+            : 1;
         const res = convertColumnContent(
           spans,
           pageImages,
+          tables,
           columnBands[0],
           bodySize,
+          pageDefaultFont,
           options,
           false,
           previewChunks,
@@ -823,9 +1223,11 @@ export async function convertPdfToWord(
         children.push(...res.children);
         totalTablesDetected += res.tablesFound;
       } else {
-        // Assign every span & image to its exact vertical column using horizontal center
         const colSpansBuckets: PositionedSpan[][] = columnBands.map(() => []);
         const colImgBuckets: ExtractedImage[][] = columnBands.map(() => []);
+        const colTableBuckets = columnBands.map((band) =>
+          detectBorderedTablesInColumn(graphics.hSegs, graphics.vSegs, band)
+        );
 
         const pickCol = (cx: number): number => {
           for (let c = 0; c < columnBands.length; c++) {
@@ -841,19 +1243,23 @@ export async function convertPdfToWord(
           colImgBuckets[pickCol(img.x + img.w / 2)].push(img);
         }
 
-        // Compute dynamic fitScale from the tallest column so 1 PDF page = EXACTLY 1 Word page
         const maxColEstPt = Math.max(
           ...columnBands.map((band, c) =>
-            estimateColumnHeightPt(colSpansBuckets[c], colImgBuckets[c], band.width, true)
+            estimateColumnHeightPt(
+              colSpansBuckets[c],
+              colImgBuckets[c],
+              colTableBuckets[c],
+              band.width,
+              true
+            )
           )
         );
-        const baseMultiScale = colCount >= 3 ? 0.92 : 0.96;
+        const baseMultiScale = colCount >= 3 ? 0.93 : 0.96;
         const fitScale =
           maxColEstPt > printableHeightPt * 0.92
-            ? Math.max(0.72, Math.min(baseMultiScale, (printableHeightPt * 0.88) / maxColEstPt))
+            ? Math.max(0.72, Math.min(baseMultiScale, (printableHeightPt * 0.89) / maxColEstPt))
             : baseMultiScale;
 
-        // Emit Column 1 -> ColumnBreak -> Column 2 -> ColumnBreak -> Column 3
         for (let c = 0; c < colCount; c++) {
           if (c > 0) {
             children.push(new Paragraph({ children: [new ColumnBreak()] }));
@@ -861,8 +1267,10 @@ export async function convertPdfToWord(
           const res = convertColumnContent(
             colSpansBuckets[c],
             colImgBuckets[c],
+            colTableBuckets[c],
             columnBands[c],
             bodySize,
+            pageDefaultFont,
             options,
             true,
             previewChunks,
@@ -912,7 +1320,20 @@ export async function convertPdfToWord(
     if (typeof loadingTask.destroy === 'function') await loadingTask.destroy();
   }
 
-  const docx = new Document({ sections });
+  const docDefaultFont = modeString(allFontFamilies, 'Calibri');
+  const docx = new Document({
+    styles: {
+      default: {
+        document: {
+          run: {
+            font: docDefaultFont,
+          },
+        },
+      },
+    },
+    sections,
+  });
+
   const blob = await Packer.toBlob(docx);
   const safeName = sanitizeFilename(stripExtension(info.name), 'converted');
 
