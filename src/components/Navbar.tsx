@@ -13,6 +13,7 @@ const primaryLinks = [
 ];
 
 const moreToolLinks = [
+  { to: '/cropper', label: 'Image Cropper' },
   { to: '/merge-pdf', label: 'Merge PDF' },
   { to: '/pdf-to-word', label: 'PDF to Word (.DOCX)' },
   { to: '/word-to-pdf', label: 'Word to PDF' },

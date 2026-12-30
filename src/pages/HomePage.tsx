@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 import {
   Maximize2,
+  Crop,
   FileText,
   FileDown,
   Wand2,
@@ -33,8 +34,28 @@ export function HomePage() {
         </p>
       </div>
 
-      {/* All 14 tool cards in a responsive grid */}
+      {/* All 15 tool cards in a responsive grid */}
       <div className="mt-12 grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
+        <Link
+          to="/cropper"
+          className="group flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-7 shadow-2xs transition hover:border-pink-300 hover:shadow-lg"
+        >
+          <div>
+            <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-pink-600 text-white">
+              <Crop className="h-6 w-6" />
+            </div>
+            <h2 className="mt-5 text-xl font-bold text-slate-900">Image Cropper</h2>
+            <p className="mt-2 text-sm leading-relaxed text-slate-600">
+              Crop with draggable handles, aspect ratio &amp; social presets, rotate, flip, adjust
+              colors &amp; batch export as ZIP.
+            </p>
+          </div>
+          <div className="mt-6 inline-flex w-fit items-center gap-2 rounded-xl bg-pink-600 px-5 py-2.5 text-sm font-semibold text-white transition group-hover:bg-pink-700">
+            Crop Images
+            <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
+          </div>
+        </Link>
+
         <Link
           to="/resizer"
           className="group flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-7 shadow-2xs transition hover:border-indigo-300 hover:shadow-lg"

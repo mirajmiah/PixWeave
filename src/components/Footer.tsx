@@ -34,6 +34,11 @@ export function Footer() {
                 </Link>
               </li>
               <li>
+                <Link to="/cropper" className="text-slate-600 transition hover:text-indigo-600">
+                  Image Cropper
+                </Link>
+              </li>
+              <li>
                 <Link to="/image-to-pdf" className="text-slate-600 transition hover:text-indigo-600">
                   Image to PDF Converter
                 </Link>

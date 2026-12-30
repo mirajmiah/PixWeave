@@ -21,6 +21,7 @@ import { WordToPdfPage } from './pages/WordToPdfPage';
 import { EditPdfPage } from './pages/EditPdfPage';
 import { ZipExtractorPage } from './pages/ZipExtractorPage';
 import { ZipCreatorPage } from './pages/ZipCreatorPage';
+import { ImageCropperPage } from './pages/ImageCropperPage';
 import { AboutPage } from './pages/AboutPage';
 import { PrivacyPage } from './pages/PrivacyPage';
 import { TermsPage } from './pages/TermsPage';
@@ -69,6 +70,7 @@ export function App() {
           <Route path="/edit-pdf" element={<EditPdfPage onNotify={handleNotify} />} />
           <Route path="/zip-extractor" element={<ZipExtractorPage onNotify={handleNotify} />} />
           <Route path="/zip-creator" element={<ZipCreatorPage onNotify={handleNotify} />} />
+          <Route path="/cropper" element={<ImageCropperPage onNotify={handleNotify} />} />
           <Route path="/about" element={<AboutPage />} />
           <Route path="/privacy" element={<PrivacyPage />} />
           <Route path="/terms" element={<TermsPage />} />
