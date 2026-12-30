@@ -87,10 +87,10 @@ export async function preprocessImageForOcr(
   rctx.restore();
 
   // Apply crop percentages on the rotated image
-  const leftPx = Math.round((Math.min(45, Math.max(0, edit.cropLeft)) / 100) * rotW);
-  const rightPx = Math.round((Math.min(45, Math.max(0, edit.cropRight)) / 100) * rotW);
-  const topPx = Math.round((Math.min(45, Math.max(0, edit.cropTop)) / 100) * rotH);
-  const bottomPx = Math.round((Math.min(45, Math.max(0, edit.cropBottom)) / 100) * rotH);
+  const leftPx = Math.round((Math.min(90, Math.max(0, edit.cropLeft)) / 100) * rotW);
+  const rightPx = Math.round((Math.min(90, Math.max(0, edit.cropRight)) / 100) * rotW);
+  const topPx = Math.round((Math.min(90, Math.max(0, edit.cropTop)) / 100) * rotH);
+  const bottomPx = Math.round((Math.min(90, Math.max(0, edit.cropBottom)) / 100) * rotH);
 
   const cropW = Math.max(10, rotW - leftPx - rightPx);
   const cropH = Math.max(10, rotH - topPx - bottomPx);

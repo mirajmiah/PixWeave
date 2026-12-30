@@ -30,6 +30,7 @@ import {
   runOcrOnImages,
 } from '../utils/ocrUtils';
 import { Dropzone } from '../components/Dropzone';
+import { InteractiveCropBox } from '../components/InteractiveCropBox';
 
 interface OcrPageProps {
   onNotify: (type: 'success' | 'error' | 'info' | 'warning', title: string, description?: string) => void;
@@ -345,19 +346,40 @@ export function OcrPage({ onNotify }: OcrPageProps) {
                   </div>
                 </div>
 
-                {/* Live filtered preview */}
+                {/* Live filtered preview + interactive drag crop box */}
                 <div className="flex min-h-[260px] items-center justify-center bg-slate-100 p-4">
-                  <div className="relative overflow-hidden rounded-lg bg-white shadow">
+                  <div className="relative inline-block overflow-hidden rounded-lg bg-white shadow">
                     <img
                       src={activeImage.previewUrl}
                       alt={activeImage.name}
-                      className="max-h-[42vh] w-auto object-contain transition-transform"
+                      draggable={false}
+                      className="block max-h-[42vh] w-auto object-contain transition-transform"
                       style={{
                         transform: `rotate(${activeEdit.rotation}deg)`,
                         filter: cssFilter,
-                        clipPath: `inset(${activeEdit.cropTop}% ${activeEdit.cropRight}% ${activeEdit.cropBottom}% ${activeEdit.cropLeft}%)`,
+                        clipPath: showCrop
+                          ? undefined
+                          : `inset(${activeEdit.cropTop}% ${activeEdit.cropRight}% ${activeEdit.cropBottom}% ${activeEdit.cropLeft}%)`,
                       }}
                     />
+                    {showCrop && (
+                      <InteractiveCropBox
+                        crop={{
+                          top: activeEdit.cropTop,
+                          right: activeEdit.cropRight,
+                          bottom: activeEdit.cropBottom,
+                          left: activeEdit.cropLeft,
+                        }}
+                        onChange={(next) =>
+                          updateActiveEdit({
+                            cropTop: next.top,
+                            cropRight: next.right,
+                            cropBottom: next.bottom,
+                            cropLeft: next.left,
+                          })
+                        }
+                      />
+                    )}
                   </div>
                 </div>
 
@@ -395,29 +417,15 @@ export function OcrPage({ onNotify }: OcrPageProps) {
                   </div>
 
                   {showCrop && (
-                    <div className="grid grid-cols-2 gap-2.5 rounded-xl border border-slate-200 bg-white p-3 sm:grid-cols-4">
-                      {(
-                        [
-                          { key: 'cropTop', label: 'Top %' },
-                          { key: 'cropBottom', label: 'Bottom %' },
-                          { key: 'cropLeft', label: 'Left %' },
-                          { key: 'cropRight', label: 'Right %' },
-                        ] as const
-                      ).map((c) => (
-                        <div key={c.key}>
-                          <label className="mb-1 block text-[10px] font-semibold text-slate-500">
-                            {c.label}: {activeEdit[c.key]}%
-                          </label>
-                          <input
-                            type="range"
-                            min={0}
-                            max={45}
-                            value={activeEdit[c.key]}
-                            onChange={(e) => updateActiveEdit({ [c.key]: Number(e.target.value) })}
-                            className="w-full cursor-pointer"
-                          />
-                        </div>
-                      ))}
+                    <div className="flex items-center justify-between rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-[11px] font-medium text-indigo-800">
+                      <span>Drag the white corner or edge handles directly on the image to crop.</span>
+                      <button
+                        type="button"
+                        onClick={() => setShowCrop(false)}
+                        className="rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700"
+                      >
+                        Done
+                      </button>
                     </div>
                   )}
 
