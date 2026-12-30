@@ -5,6 +5,7 @@ import {
   Document,
   HeadingLevel,
   ImageRun,
+  LineRuleType,
   Packer,
   PageOrientation,
   Paragraph,
@@ -464,7 +465,8 @@ function splitRowIntoCells(row: PositionedSpan[], isNarrowColumn: boolean): Posi
  */
 function buildLineTextAndRuns(
   spans: PositionedSpan[],
-  preserveFormatting: boolean
+  preserveFormatting: boolean,
+  fontScale = 1
 ): { text: string; runs: TextRun[] } {
   const runs: TextRun[] = [];
   let fullText = '';
@@ -488,7 +490,7 @@ function buildLineTextAndRuns(
         text: piece,
         bold: preserveFormatting ? sp.isBold : false,
         italics: preserveFormatting ? sp.isItalic : false,
-        size: Math.max(12, Math.round(sp.fontSize * 2)),
+        size: Math.max(10, Math.round(sp.fontSize * 2 * fontScale)),
       })
     );
   }
@@ -505,15 +507,19 @@ function median(values: number[]): number {
   return s[Math.floor(s.length / 2)];
 }
 
-function createImageParagraph(img: ExtractedImage, maxColWidthPt: number): Paragraph {
-  const maxWidthPx = Math.max(40, maxColWidthPt * PT_TO_PX * 0.94);
-  const naturalWidthPx = Math.max(16, img.w * PT_TO_PX);
-  const naturalHeightPx = Math.max(16, img.h * PT_TO_PX);
+function createImageParagraph(
+  img: ExtractedImage,
+  maxColWidthPt: number,
+  fontScale = 1
+): Paragraph {
+  const maxWidthPx = Math.max(36, maxColWidthPt * PT_TO_PX * 0.92 * fontScale);
+  const naturalWidthPx = Math.max(16, img.w * PT_TO_PX * fontScale);
+  const naturalHeightPx = Math.max(16, img.h * PT_TO_PX * fontScale);
   const scale = naturalWidthPx > maxWidthPx ? maxWidthPx / naturalWidthPx : 1;
 
   return new Paragraph({
     alignment: AlignmentType.CENTER,
-    spacing: { before: 80, after: 100 },
+    spacing: { before: 40, after: 40 },
     children: [
       new ImageRun({
         type: 'png',
@@ -527,6 +533,33 @@ function createImageParagraph(img: ExtractedImage, maxColWidthPt: number): Parag
   });
 }
 
+function estimateColumnHeightPt(
+  colSpans: PositionedSpan[],
+  colImages: ExtractedImage[],
+  colWidthPt: number,
+  isMultiColumn: boolean
+): number {
+  const rows = groupSpansIntoRows(colSpans);
+  let totalPt = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    const maxFont = Math.max(...row.map((r) => r.fontSize));
+    const lineText = row.map((r) => r.text).join(' ');
+    // Rough wrap estimate: Word fonts can be ~8% wider than embedded PDF fonts
+    const estWidthPt = lineText.length * maxFont * 0.52;
+    const wrappedLines = isMultiColumn
+      ? Math.max(1, Math.ceil(estWidthPt / Math.max(40, colWidthPt * 0.96)))
+      : 1;
+    totalPt += wrappedLines * (maxFont * 1.18);
+  }
+  for (const img of colImages) {
+    const maxW = colWidthPt * 0.92;
+    const scale = img.w > maxW ? maxW / img.w : 1;
+    totalPt += img.h * scale + 6;
+  }
+  return totalPt;
+}
+
 function convertColumnContent(
   colSpans: PositionedSpan[],
   colImages: ExtractedImage[],
@@ -534,7 +567,8 @@ function convertColumnContent(
   bodySize: number,
   options: PdfToWordOptions,
   isMultiColumn: boolean,
-  previewChunks: string[]
+  previewChunks: string[],
+  fontScale = 1
 ): { children: (Paragraph | Table)[]; tablesFound: number } {
   const children: (Paragraph | Table)[] = [];
   let tablesFound = 0;
@@ -545,7 +579,7 @@ function convertColumnContent(
 
   const flushImagesAbove = (thresholdY: number) => {
     while (imgIdx < sortedImages.length && sortedImages[imgIdx].maxY >= thresholdY) {
-      children.push(createImageParagraph(sortedImages[imgIdx], colBand.width));
+      children.push(createImageParagraph(sortedImages[imgIdx], colBand.width, fontScale));
       imgIdx++;
     }
   };
@@ -590,18 +624,27 @@ function convertColumnContent(
           const cells: TableCell[] = [];
           for (let c = 0; c < colCount; c++) {
             const cellSpans = rCells[c] || [];
-            const { runs } = buildLineTextAndRuns(cellSpans, options.preserveFontsAndAlignment);
+            const { runs } = buildLineTextAndRuns(
+              cellSpans,
+              options.preserveFontsAndAlignment,
+              fontScale
+            );
             cells.push(
               new TableCell({
                 width: { size: Math.floor(100 / colCount), type: WidthType.PERCENTAGE },
-                margins: { top: 40, bottom: 40, left: 60, right: 60 },
+                margins: { top: 20, bottom: 20, left: 40, right: 40 },
                 borders: {
                   top: { style: BorderStyle.SINGLE, size: 4, color: '94A3B8' },
                   bottom: { style: BorderStyle.SINGLE, size: 4, color: '94A3B8' },
                   left: { style: BorderStyle.SINGLE, size: 4, color: '94A3B8' },
                   right: { style: BorderStyle.SINGLE, size: 4, color: '94A3B8' },
                 },
-                children: [new Paragraph({ spacing: { after: 0 }, children: runs })],
+                children: [
+                  new Paragraph({
+                    spacing: { before: 0, after: 0, line: Math.round(bodySize * 1.12 * fontScale * PT_TO_TWIP), lineRule: LineRuleType.AT_LEAST },
+                    children: runs,
+                  }),
+                ],
               })
             );
           }
@@ -614,22 +657,36 @@ function convertColumnContent(
             rows: tableRows,
           })
         );
-        // Small spacer after table
-        children.push(new Paragraph({ spacing: { after: 60 } }));
         i = j;
         continue;
       }
     }
 
-    // Normal paragraph row
-    const { text: lineText, runs } = buildLineTextAndRuns(row, options.preserveFontsAndAlignment);
+    // Normal paragraph row with exact vertical spacing matching the PDF
+    const { text: lineText, runs } = buildLineTextAndRuns(
+      row,
+      options.preserveFontsAndAlignment,
+      fontScale
+    );
     if (lineText) {
       if (previewChunks.length < 30) previewChunks.push(lineText);
 
       const maxFont = Math.max(...row.map((r) => r.fontSize));
       let heading: (typeof HeadingLevel)[keyof typeof HeadingLevel] | undefined;
-      if (maxFont >= bodySize * 1.45) heading = HeadingLevel.HEADING_1;
-      else if (maxFont >= bodySize * 1.2) heading = HeadingLevel.HEADING_2;
+      if (!isMultiColumn) {
+        if (maxFont >= bodySize * 1.45) heading = HeadingLevel.HEADING_1;
+        else if (maxFont >= bodySize * 1.2) heading = HeadingLevel.HEADING_2;
+      }
+
+      // Compute compact spacing based on actual gap to next row in PDF
+      let afterTwip = 0;
+      if (i + 1 < rows.length) {
+        const gapPt = row[0].y - rows[i + 1][0].y;
+        const extraPt = Math.max(0, gapPt - maxFont * 1.18);
+        afterTwip = Math.min(isMultiColumn ? 60 : 120, Math.round(extraPt * fontScale * PT_TO_TWIP * 0.55));
+      }
+
+      const lineTwip = Math.max(120, Math.round(maxFont * 1.12 * fontScale * PT_TO_TWIP));
 
       let alignment: (typeof AlignmentType)[keyof typeof AlignmentType] = AlignmentType.LEFT;
       if (options.preserveFontsAndAlignment && !isMultiColumn) {
@@ -647,7 +704,12 @@ function convertColumnContent(
         new Paragraph({
           heading,
           alignment,
-          spacing: { after: isMultiColumn ? 55 : 90 },
+          spacing: {
+            before: 0,
+            after: afterTwip,
+            line: lineTwip,
+            lineRule: LineRuleType.AT_LEAST,
+          },
           children: runs,
         })
       );
@@ -736,9 +798,18 @@ export async function convertPdfToWord(
       const colCount = columnBands.length;
       if (colCount > maxColsDetected) maxColsDetected = colCount;
 
+      // Use tighter margins for multi-column pages so columns fit on 1 Word page without spilling
+      const marginTwip = colCount >= 3 ? 280 : colCount === 2 ? 400 : 600;
+      const colSpaceTwip = colCount >= 3 ? 160 : 260;
+      const printableHeightPt = Math.max(200, vp.height - (marginTwip * 2) / PT_TO_TWIP);
+
       const children: (Paragraph | Table)[] = [];
 
       if (colCount === 1) {
+        const estH = estimateColumnHeightPt(spans, pageImages, columnBands[0].width, false);
+        const fitScale = estH > printableHeightPt * 0.94
+          ? Math.max(0.76, (printableHeightPt * 0.92) / estH)
+          : 1;
         const res = convertColumnContent(
           spans,
           pageImages,
@@ -746,7 +817,8 @@ export async function convertPdfToWord(
           bodySize,
           options,
           false,
-          previewChunks
+          previewChunks,
+          fitScale
         );
         children.push(...res.children);
         totalTablesDetected += res.tablesFound;
@@ -769,6 +841,18 @@ export async function convertPdfToWord(
           colImgBuckets[pickCol(img.x + img.w / 2)].push(img);
         }
 
+        // Compute dynamic fitScale from the tallest column so 1 PDF page = EXACTLY 1 Word page
+        const maxColEstPt = Math.max(
+          ...columnBands.map((band, c) =>
+            estimateColumnHeightPt(colSpansBuckets[c], colImgBuckets[c], band.width, true)
+          )
+        );
+        const baseMultiScale = colCount >= 3 ? 0.92 : 0.96;
+        const fitScale =
+          maxColEstPt > printableHeightPt * 0.92
+            ? Math.max(0.72, Math.min(baseMultiScale, (printableHeightPt * 0.88) / maxColEstPt))
+            : baseMultiScale;
+
         // Emit Column 1 -> ColumnBreak -> Column 2 -> ColumnBreak -> Column 3
         for (let c = 0; c < colCount; c++) {
           if (c > 0) {
@@ -781,7 +865,8 @@ export async function convertPdfToWord(
             bodySize,
             options,
             true,
-            previewChunks
+            previewChunks,
+            fitScale
           );
           children.push(...res.children);
           totalTablesDetected += res.tablesFound;
@@ -799,10 +884,6 @@ export async function convertPdfToWord(
       const pageHTwip = options.preservePageSize
         ? Math.round(vp.height * PT_TO_TWIP)
         : Math.round(841.89 * PT_TO_TWIP);
-
-      // Use tighter margins for multi-column pages so columns match the PDF width accurately
-      const marginTwip = colCount >= 3 ? 360 : colCount === 2 ? 480 : 680;
-      const colSpaceTwip = colCount >= 3 ? 240 : 320;
 
       sections.push({
         properties: {
