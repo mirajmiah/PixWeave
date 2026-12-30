@@ -80,22 +80,23 @@ export function ContactPage() {
     setIsSending(true);
 
     try {
+      const formData = new FormData();
+      formData.append('name', name.trim());
+      formData.append('email', email.trim());
+      formData.append('topic', subject);
+      formData.append('message', message.trim());
+      formData.append('_subject', `[PixWeave] ${subject} from ${name.trim()}`);
+      formData.append('_replyto', email.trim());
+      formData.append('_template', 'table');
+      formData.append('_captcha', 'false');
+
+      // Using FormData avoids CORS preflight OPTIONS requests that fail with some networks/ad blockers
       const response = await fetch(CONTACT_ENDPOINT, {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json',
           Accept: 'application/json',
         },
-        body: JSON.stringify({
-          name: name.trim(),
-          email: email.trim(),
-          topic: subject,
-          message: message.trim(),
-          _subject: `[PixWeave] ${subject} from ${name.trim()}`,
-          _replyto: email.trim(),
-          _template: 'table',
-          _captcha: 'false',
-        }),
+        body: formData,
       });
 
       const data = await response.json().catch(() => null);
@@ -109,11 +110,16 @@ export function ContactPage() {
       setCooldownSec(getCooldownSecondsRemaining());
       setSubmitted(true);
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Could not send your message right now. Please check your internet connection and try again.'
-      );
+      const rawMsg = err instanceof Error ? err.message : '';
+      if (rawMsg === 'Failed to fetch' || rawMsg.toLowerCase().includes('networkerror')) {
+        setError(
+          'Could not reach the mail service. Please check your internet connection (or temporarily pause any ad blocker) and try again.'
+        );
+      } else {
+        setError(
+          rawMsg || 'Could not send your message right now. Please try again in a moment.'
+        );
+      }
     } finally {
       setIsSending(false);
     }
