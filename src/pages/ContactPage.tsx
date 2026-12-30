@@ -15,6 +15,7 @@ import {
   validateEmailStrict,
   validateMessageAntiSpam,
 } from '../utils/emailValidator';
+import { SocialLinks } from '../components/SocialLinks';
 
 // Same-origin Vercel serverless endpoint using Gmail SMTP (nodemailer).
 // Your Gmail address and App Password stay 100% hidden on the server.
@@ -164,6 +165,10 @@ export function ContactPage() {
                 <p className="text-xs font-semibold text-slate-500">Response Time</p>
                 <p className="text-sm font-medium text-slate-900">Usually within 1–2 business days</p>
               </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-4">
+              <p className="text-xs font-semibold text-slate-500">Connect on Social Media</p>
+              <SocialLinks size="sm" showLabels className="mt-3" />
             </div>
           </div>
         </div>

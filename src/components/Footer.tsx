@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 import { ShieldCheck } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
+import { SocialLinks } from './SocialLinks';
 
 export function Footer() {
   const year = new Date().getFullYear();
@@ -20,6 +21,9 @@ export function Footer() {
             <div className="mt-4 inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-700">
               <ShieldCheck className="h-3.5 w-3.5" />
               100% Local &amp; Private Processing
+            </div>
+            <div className="mt-5">
+              <SocialLinks size="sm" />
             </div>
           </div>
 

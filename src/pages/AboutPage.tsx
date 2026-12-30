@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
 import { ShieldCheck, Cpu, Layers, Code2, ArrowRight } from 'lucide-react';
+import { SocialLinks } from '../components/SocialLinks';
 
 export function AboutPage() {
   return (
@@ -48,6 +49,7 @@ export function AboutPage() {
               Developed by Miraj, a Computer Science student &amp; developer focused on building
               fast, simple, and useful web tools.
             </p>
+            <SocialLinks size="sm" showLabels className="mt-3" />
           </div>
         </div>
 
