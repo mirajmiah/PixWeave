@@ -191,14 +191,118 @@ function applyMatrix(m: number[], x: number, y: number): [number, number] {
 }
 
 /**
+ * Parses OpenType / TrueType binary tables (`OS/2`, `head`, `name`) directly from
+ * pdf.js embedded font data — catches Bold/Italic/Family even when Chrome/Skia/Word
+ * omits `/Flags` and obfuscates the PostScript name as `g_d0_f1`.
+ */
+function inspectSfntFontData(data: Uint8Array | undefined): {
+  family: string;
+  isBold: boolean;
+  isItalic: boolean;
+} {
+  const result = { family: '', isBold: false, isItalic: false };
+  if (!data || data.byteLength < 16) return result;
+  try {
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    const numTables = view.getUint16(4, false);
+    if (numTables === 0 || numTables > 64 || 12 + numTables * 16 > data.byteLength) {
+      return result;
+    }
+
+    let os2Off = 0;
+    let os2Len = 0;
+    let headOff = 0;
+    let headLen = 0;
+    let nameOff = 0;
+    let nameLen = 0;
+
+    for (let i = 0; i < numTables; i++) {
+      const rec = 12 + i * 16;
+      const tag =
+        String.fromCharCode(data[rec], data[rec + 1], data[rec + 2], data[rec + 3]);
+      const off = view.getUint32(rec + 8, false);
+      const len = view.getUint32(rec + 12, false);
+      if (off + len > data.byteLength) continue;
+      if (tag === 'OS/2') {
+        os2Off = off;
+        os2Len = len;
+      } else if (tag === 'head') {
+        headOff = off;
+        headLen = len;
+      } else if (tag === 'name') {
+        nameOff = off;
+        nameLen = len;
+      }
+    }
+
+    if (os2Off && os2Len >= 64) {
+      const usWeightClass = view.getUint16(os2Off + 4, false);
+      const fsSelection = view.getUint16(os2Off + 62, false);
+      if (usWeightClass >= 600 || (fsSelection & 0x20) !== 0) {
+        result.isBold = true;
+      }
+      if ((fsSelection & 0x01) !== 0) {
+        result.isItalic = true;
+      }
+    }
+
+    if (headOff && headLen >= 46) {
+      const macStyle = view.getUint16(headOff + 44, false);
+      if ((macStyle & 0x01) !== 0) result.isBold = true;
+      if ((macStyle & 0x02) !== 0) result.isItalic = true;
+    }
+
+    if (nameOff && nameLen >= 6) {
+      const count = view.getUint16(nameOff + 2, false);
+      const strStorageOff = nameOff + view.getUint16(nameOff + 4, false);
+      const parts: string[] = [];
+      for (let i = 0; i < count && nameOff + 6 + (i + 1) * 12 <= nameOff + nameLen; i++) {
+        const rec = nameOff + 6 + i * 12;
+        const platformId = view.getUint16(rec, false);
+        const nameId = view.getUint16(rec + 6, false);
+        // nameID 1=Family, 2=Subfamily, 4=FullName, 6=PostScriptName, 16=TypographicFamily
+        if (nameId !== 1 && nameId !== 2 && nameId !== 4 && nameId !== 6 && nameId !== 16) continue;
+        const strLen = view.getUint16(rec + 8, false);
+        const strOff = strStorageOff + view.getUint16(rec + 10, false);
+        if (strOff + strLen > data.byteLength) continue;
+        if (platformId === 3 || platformId === 0) {
+          // UTF-16BE
+          let s = '';
+          for (let k = 0; k + 1 < strLen; k += 2) {
+            const ch = view.getUint16(strOff + k, false);
+            if (ch >= 32) s += String.fromCharCode(ch);
+          }
+          if (s) parts.push(s);
+        } else if (platformId === 1) {
+          let s = '';
+          for (let k = 0; k < strLen; k++) {
+            const ch = data[strOff + k];
+            if (ch >= 32 && ch < 127) s += String.fromCharCode(ch);
+          }
+          if (s) parts.push(s);
+        }
+      }
+      result.family = parts.join(' ');
+    }
+  } catch {
+    // malformed sfnt header is non-fatal
+  }
+  return result;
+}
+
+/**
  * Resolves the real PDF font descriptor (e.g., "BCDFEE+Aptos-BoldItalic")
- * from pdf.js commonObjs — instead of the obfuscated internal ID "g_d0_f1".
+ * from pdf.js commonObjs + binary SFNT headers — instead of the obfuscated ID "g_d0_f1".
  */
 function resolveFontInfo(
   page: pdfjsLib.PDFPageProxy,
   fontId: string,
-  stylesMap: Record<string, { fontFamily?: string }> | undefined
+  stylesMap: Record<string, { fontFamily?: string }> | undefined,
+  fontCache: Map<string, { fontFamily: string; isBold: boolean; isItalic: boolean }>
 ): { fontFamily: string; isBold: boolean; isItalic: boolean } {
+  const cached = fontCache.get(fontId);
+  if (cached) return cached;
+
   let rawName = '';
   let flagBold = false;
   let flagItalic = false;
@@ -212,13 +316,18 @@ function resolveFontInfo(
             black?: boolean;
             italic?: boolean;
             fallbackName?: string;
+            data?: Uint8Array;
             systemFontInfo?: { css?: string };
+            cssFontInfo?: { fontFamily?: string; fontWeight?: string | number; italicAngle?: number };
           }
         | undefined;
       if (obj) {
-        rawName = `${obj.name || ''} ${obj.systemFontInfo?.css || ''} ${obj.loadedName || ''}`;
-        flagBold = Boolean(obj.bold || obj.black);
-        flagItalic = Boolean(obj.italic);
+        const sfnt = inspectSfntFontData(obj.data);
+        rawName = `${obj.name || ''} ${sfnt.family} ${obj.cssFontInfo?.fontFamily || ''} ${obj.systemFontInfo?.css || ''} ${obj.loadedName || ''}`;
+        const weight = Number(obj.cssFontInfo?.fontWeight || 0);
+        const italicAngle = Number(obj.cssFontInfo?.italicAngle || 0);
+        flagBold = Boolean(obj.bold || obj.black || sfnt.isBold || weight >= 600);
+        flagItalic = Boolean(obj.italic || sfnt.isItalic || Math.abs(italicAngle) >= 3);
       }
     }
   } catch {
@@ -268,7 +377,9 @@ function resolveFontInfo(
     fontFamily = 'Times New Roman';
   else if (styleFamily.includes('sans')) fontFamily = 'Calibri';
 
-  return { fontFamily, isBold, isItalic };
+  const resolved = { fontFamily, isBold, isItalic };
+  fontCache.set(fontId, resolved);
+  return resolved;
 }
 
 function deduplicateBoxes(boxes: BBox[]): BBox[] {
@@ -303,10 +414,12 @@ async function analyzePageGraphics(
   imageBoxes: BBox[];
   hSegs: HSeg[];
   vSegs: VSeg[];
+  fakeBoldFonts: Set<string>;
 }> {
   const rawImageBoxes: BBox[] = [];
   const hSegs: HSeg[] = [];
   const vSegs: VSeg[] = [];
+  const fakeBoldFonts = new Set<string>();
 
   const recordSegment = (p0: [number, number], p1: [number, number]) => {
     const dx = Math.abs(p1[0] - p0[0]);
@@ -366,12 +479,25 @@ async function analyzePageGraphics(
     let curY = 0;
     let startX = 0;
     let startY = 0;
+    let curFontId = '';
+    let curTextRenderMode = 0;
 
     for (let i = 0; i < opList.fnArray.length; i++) {
       const fn = opList.fnArray[i];
       const args = opList.argsArray[i];
 
-      if (fn === ops.save) {
+      if (fn === ops.setFont && Array.isArray(args) && args.length >= 1) {
+        curFontId = String(args[0] || '');
+      } else if (fn === ops.setTextRenderingMode && Array.isArray(args) && args.length >= 1) {
+        curTextRenderMode = Number(args[0] || 0);
+      } else if (
+        (fn === ops.showText || fn === ops.showSpacedText || fn === ops.nextLineShowText || fn === ops.nextLineSetSpacingShowText) &&
+        curFontId &&
+        curTextRenderMode === 2
+      ) {
+        // Fill + Stroke rendering mode = PDF synthetic bold
+        fakeBoldFonts.add(curFontId);
+      } else if (fn === ops.save) {
         ctmStack.push([...ctm]);
       } else if (fn === ops.restore) {
         const prev = ctmStack.pop();
@@ -554,6 +680,7 @@ async function analyzePageGraphics(
     imageBoxes: deduplicateBoxes(rawImageBoxes),
     hSegs,
     vSegs,
+    fakeBoldFonts,
   };
 }
 
@@ -937,9 +1064,9 @@ function createImageParagraph(
   maxColWidthPt: number,
   fontScale = 1
 ): Paragraph {
-  const maxWidthPx = Math.max(36, maxColWidthPt * PT_TO_PX * 0.94 * fontScale);
-  const naturalWidthPx = Math.max(16, img.w * PT_TO_PX * fontScale);
-  const naturalHeightPx = Math.max(16, img.h * PT_TO_PX * fontScale);
+  const maxWidthPx = Math.max(40, maxColWidthPt * PT_TO_PX * 0.98);
+  const naturalWidthPx = Math.max(16, img.w * PT_TO_PX * Math.min(1, fontScale * 1.03));
+  const naturalHeightPx = Math.max(16, img.h * PT_TO_PX * Math.min(1, fontScale * 1.03));
   const scale = naturalWidthPx > maxWidthPx ? maxWidthPx / naturalWidthPx : 1;
 
   return new Paragraph({
@@ -1166,11 +1293,14 @@ function shouldMergeParagraphLines(
   // Previous line must reach reasonably near the right edge of the column (showing it wrapped)
   const prevEnd = prevRow[prevRow.length - 1].x + prevRow[prevRow.length - 1].w;
   const prevSpanWidth = prevEnd - colContentLeft;
-  if (prevSpanWidth < colContentWidth * 0.68) return false;
+  if (prevSpanWidth < colContentWidth * 0.76) return false;
 
   const curText = curRow.map((s) => s.text).join(' ').trim();
   const prevText = prevRow.map((s) => s.text).join(' ').trim();
   if (!curText || !prevText) return false;
+
+  // Never merge across sentence-ending ?, !, or : headers
+  if (/[?!:]$/.test(prevText)) return false;
 
   // New numbered question, bullet list, symbol/Wingdings bullet, underscore bullet, or indented block starts a new paragraph
   if (
@@ -1180,10 +1310,16 @@ function shouldMergeParagraphLines(
   ) {
     return false;
   }
-  if (Math.abs(curRow[0].x - colContentLeft) > 12) return false;
+  if (Math.abs(curRow[0].x - colContentLeft) > 10) return false;
 
-  // If current line starts with a distinct bold/italic lead-in label (e.g. "Ans:", "Example:", "Text:")
-  // followed by regular body text, start a new paragraph
+  // Any line starting with a Title-Case / capitalized lead-in label + colon
+  // (e.g. "Ans:", "Text:", "Audio:", "Video:", "Example:", "Diagram:", "Interactivity:")
+  // ALWAYS begins a new paragraph — even if the PDF font lacks bold metadata!
+  if (/^[A-Z][A-Za-z0-9\s,&\-/()]{0,40}:/.test(curText)) {
+    return false;
+  }
+
+  // If current line starts with a distinct bold/italic lead-in label followed by regular body text, start a new paragraph
   const curStartsBoldThenRegular =
     curRow.length >= 2 && curRow[0].isBold && curRow.some((s) => !s.isBold);
   const curStartsItalicLabel =
@@ -1357,17 +1493,17 @@ function convertColumnContent(
       const prev = elements[i - 1];
       const beforeTwip = prev && prev.kind === 'table' ? 50 : 0;
 
-      let afterTwip = 0;
+      let afterTwip = isMultiColumn ? 16 : 40;
       const next = elements[i + 1];
       if (next && next.kind === 'para') {
         const gapPt = el.bottomY - next.topY + maxFont;
         const extraPt = Math.max(0, gapPt - maxFont * 1.15);
         afterTwip = Math.min(
-          isMultiColumn ? 36 : 90,
-          Math.round(extraPt * fontScale * PT_TO_TWIP * 0.45)
+          isMultiColumn ? 40 : 90,
+          Math.max(afterTwip, Math.round(extraPt * fontScale * PT_TO_TWIP * 0.45))
         );
       }
-      const lineTwip = Math.max(112, Math.round(maxFont * 1.12 * fontScale * PT_TO_TWIP));
+      const lineTwip = Math.max(115, Math.round(maxFont * 1.15 * fontScale * PT_TO_TWIP));
 
       let alignment: (typeof AlignmentType)[keyof typeof AlignmentType] = AlignmentType.LEFT;
       if (options.preserveFontsAndAlignment && !isMultiColumn && el.rows.length === 1) {
@@ -1405,7 +1541,10 @@ export async function convertPdfToWord(
   options: PdfToWordOptions,
   onProgress?: (current: number, total: number, label: string) => void
 ): Promise<PdfToWordResult> {
-  const loadingTask = pdfjsLib.getDocument({ data: info.bytes.slice() });
+  const loadingTask = pdfjsLib.getDocument({
+    data: info.bytes.slice(),
+    fontExtraProperties: true,
+  } as Parameters<typeof pdfjsLib.getDocument>[0]);
   const pdfDoc = await loadingTask.promise;
 
   const sections: {
@@ -1442,6 +1581,7 @@ export async function convertPdfToWord(
       const stylesMap = (textContent as unknown as { styles?: Record<string, { fontFamily?: string }> }).styles;
 
       const spans: PositionedSpan[] = [];
+      const fontCache = new Map<string, { fontFamily: string; isBold: boolean; isItalic: boolean }>();
       // Filter horizontal segments that are TRUE underlines (not table borders):
       // table borders touch vertical segments (vSegs) at corners/junctions; real underlines never do.
       const trueUnderlineSegs = graphics.hSegs.filter((seg) => {
@@ -1460,12 +1600,27 @@ export async function convertPdfToWord(
         const t = item.transform;
         const fontSize = Math.max(5.5, Math.hypot(t[0], t[1]) || item.height || 11);
         const w = item.width || item.str.length * fontSize * 0.5;
-        const fontInfo = resolveFontInfo(page, String(item.fontName || ''), stylesMap);
+        const fontId = String(item.fontName || '');
+        const fontInfo = resolveFontInfo(page, fontId, stylesMap, fontCache);
+        const isBold = fontInfo.isBold || graphics.fakeBoldFonts.has(fontId);
         allFontFamilies.push(fontInfo.fontFamily);
 
         // Detect real underline strictly below the text baseline (never above or inside table borders)
         const x = t[4];
         const y = t[5];
+
+        // Deduplicate synthetic double-strike bold text (same string drawn twice within <= 1.2pt)
+        const dup = spans.find(
+          (prev) =>
+            prev.text === item.str &&
+            Math.abs(prev.x - x) <= 1.2 &&
+            Math.abs(prev.y - y) <= 1.2
+        );
+        if (dup) {
+          dup.isBold = true;
+          continue;
+        }
+
         const isUnderline = trueUnderlineSegs.some((seg) => {
           if (seg.y < y - 2.3 || seg.y > y - 0.1) return false;
           const overlap = Math.min(seg.x2, x + w) - Math.max(seg.x1, x);
@@ -1480,7 +1635,7 @@ export async function convertPdfToWord(
           h: fontSize,
           fontSize,
           fontFamily: fontInfo.fontFamily,
-          isBold: fontInfo.isBold,
+          isBold,
           isItalic: fontInfo.isItalic,
           isUnderline,
         });
