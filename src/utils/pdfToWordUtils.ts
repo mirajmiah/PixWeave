@@ -200,13 +200,15 @@ function resolveFontInfo(
 ): { fontFamily: string; isBold: boolean; isItalic: boolean } {
   let rawName = '';
   try {
-    const obj = page.commonObjs.get(fontId) as
-      | { name?: string; bold?: boolean; italic?: boolean; fallbackName?: string }
-      | undefined;
-    if (obj) {
-      rawName = String(obj.name || '');
-      if (obj.bold) rawName += '-Bold';
-      if (obj.italic) rawName += '-Italic';
+    if (page.commonObjs.has(fontId)) {
+      const obj = page.commonObjs.get(fontId) as
+        | { name?: string; bold?: boolean; italic?: boolean; fallbackName?: string }
+        | undefined;
+      if (obj) {
+        rawName = String(obj.name || '');
+        if (obj.bold) rawName += '-Bold';
+        if (obj.italic) rawName += '-Italic';
+      }
     }
   } catch {
     // Font object not loaded yet; fall back to styles map
@@ -415,16 +417,88 @@ async function analyzePageGraphics(
       } else if (fn === ops.rectangle && Array.isArray(args) && args.length >= 4) {
         recordRect(args[0] as number, args[1] as number, args[2] as number, args[3] as number, ctm);
       } else if (fn === ops.constructPath && Array.isArray(args) && args.length >= 2) {
-        // pdf.js bundles path ops in args[0] and flat coordinates in args[1]
-        const subOps = args[0] as number[] | undefined;
-        const subArgs = args[1] as number[] | undefined;
-        if (Array.isArray(subOps) && Array.isArray(subArgs)) {
+        const pathOp = args[0] as number | number[];
+        const dataArg = args[1];
+
+        // pdfjs-dist v6 format: [op, [Float32Array DrawOPS], minMax?]
+        if (typeof pathOp === 'number') {
+          // Skip pure clip/no-paint paths (OPS.endPath)
+          if (pathOp === ops.endPath) continue;
+          const drawOps =
+            Array.isArray(dataArg) && dataArg[0] && typeof (dataArg[0] as ArrayLike<number>).length === 'number'
+              ? (dataArg[0] as ArrayLike<number>)
+              : null;
+
+          if (drawOps) {
+            let px = 0;
+            let py = 0;
+            let sx = 0;
+            let sy = 0;
+            let idx = 0;
+            while (idx < drawOps.length) {
+              const dop = drawOps[idx++];
+              if (dop === 0) {
+                // DrawOPS.moveTo
+                px = drawOps[idx++];
+                py = drawOps[idx++];
+                sx = px;
+                sy = py;
+              } else if (dop === 1) {
+                // DrawOPS.lineTo
+                const nx = drawOps[idx++];
+                const ny = drawOps[idx++];
+                recordSegment(applyMatrix(ctm, px, py), applyMatrix(ctm, nx, ny));
+                px = nx;
+                py = ny;
+              } else if (dop === 2) {
+                // DrawOPS.curveTo
+                idx += 4;
+                px = drawOps[idx++];
+                py = drawOps[idx++];
+              } else if (dop === 3) {
+                // DrawOPS.quadraticCurveTo
+                idx += 2;
+                px = drawOps[idx++];
+                py = drawOps[idx++];
+              } else if (dop === 4) {
+                // DrawOPS.closePath
+                recordSegment(applyMatrix(ctm, px, py), applyMatrix(ctm, sx, sy));
+                px = sx;
+                py = sy;
+              } else {
+                break;
+              }
+            }
+          }
+
+          // Also handle filled thin horizontal/vertical border rectangles using minMax
+          const minMax = args[2] as ArrayLike<number> | undefined;
+          if (minMax && minMax.length >= 4) {
+            const pA = applyMatrix(ctm, minMax[0], minMax[1]);
+            const pB = applyMatrix(ctm, minMax[2], minMax[3]);
+            const bMinX = Math.min(pA[0], pB[0]);
+            const bMaxX = Math.max(pA[0], pB[0]);
+            const bMinY = Math.min(pA[1], pB[1]);
+            const bMaxY = Math.max(pA[1], pB[1]);
+            const bw = bMaxX - bMinX;
+            const bh = bMaxY - bMinY;
+            if (!(bw > vp1.width * 0.96 && bh > vp1.height * 0.96)) {
+              if (bh <= 2.6 && bw >= 5) {
+                hSegs.push({ x1: bMinX, x2: bMaxX, y: (bMinY + bMaxY) / 2 });
+              } else if (bw <= 2.6 && bh >= 5) {
+                vSegs.push({ x: (bMinX + bMaxX) / 2, y1: bMinY, y2: bMaxY });
+              }
+            }
+          }
+        } else if (Array.isArray(pathOp) && Array.isArray(dataArg)) {
+          // Legacy pdfjs-dist v3/v4 fallback: [subOps[], subArgs[]]
+          const subArgs = dataArg as number[];
           let ai = 0;
           let px = 0;
           let py = 0;
           let sx = 0;
           let sy = 0;
-          for (const sop of subOps) {
+          for (const sop of pathOp) {
             if (sop === ops.moveTo) {
               px = subArgs[ai++];
               py = subArgs[ai++];
