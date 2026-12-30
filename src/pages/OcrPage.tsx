@@ -417,15 +417,32 @@ export function OcrPage({ onNotify }: OcrPageProps) {
                   </div>
 
                   {showCrop && (
-                    <div className="flex items-center justify-between rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-[11px] font-medium text-indigo-800">
-                      <span>Drag the white corner or edge handles directly on the image to crop.</span>
-                      <button
-                        type="button"
-                        onClick={() => setShowCrop(false)}
-                        className="rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700"
-                      >
-                        Done
-                      </button>
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-[11px] font-medium text-indigo-800">
+                      <span>Drag the white handles on the image to adjust crop.</span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            updateActiveEdit({
+                              cropTop: 0,
+                              cropBottom: 0,
+                              cropLeft: 0,
+                              cropRight: 0,
+                            });
+                            setShowCrop(false);
+                          }}
+                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                        >
+                          Reset
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowCrop(false)}
+                          className="rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700"
+                        >
+                          Crop
+                        </button>
+                      </div>
                     </div>
                   )}
 
