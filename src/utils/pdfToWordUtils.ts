@@ -704,19 +704,32 @@ function detectBorderedTablesInColumn(
     const maxY = Math.max(...hs.map((h) => h.y), ...vs.map((v) => v.y2));
     if (maxX - minX < 50 || maxY - minY < 18) continue;
 
-    // Only keep grid lines that span a meaningful fraction of the table
+    // Cluster vertical lines (column borders) and horizontal lines (row borders)
     const xLines = clusterValues(
       vs.filter((v) => v.y2 - v.y1 >= 8).map((v) => v.x),
       3.5
     ).sort((a, b) => a - b);
 
-    const yLines = clusterValues(
-      hs.filter((h) => h.x2 - h.x1 >= (maxX - minX) * 0.45).map((h) => h.y),
-      3.5
-    ).sort((a, b) => b - a); // descending (top -> bottom)
+    const rawY = hs
+      .filter((h) => h.x2 - h.x1 >= (maxX - minX) * 0.25)
+      .map((h) => h.y);
+    const yLines = clusterValues(rawY, 3.5).sort((a, b) => b - a); // descending (top -> bottom)
+
+    // Guarantee table header row & bottom row are ALWAYS enclosed using the vertical border span
+    if (yLines.length >= 1) {
+      if (maxY > yLines[0] + 5) yLines.unshift(maxY);
+      if (minY < yLines[yLines.length - 1] - 5) yLines.push(minY);
+    }
 
     if (xLines.length >= 3 && yLines.length >= 3) {
-      tables.push({ minX: xLines[0], maxX: xLines[xLines.length - 1], minY: yLines[yLines.length - 1], maxY: yLines[0], xLines, yLines });
+      tables.push({
+        minX: xLines[0],
+        maxX: xLines[xLines.length - 1],
+        minY: yLines[yLines.length - 1],
+        maxY: yLines[0],
+        xLines,
+        yLines,
+      });
     }
   }
 
@@ -992,7 +1005,7 @@ function buildBorderedWordTable(
       cells.push(
         new TableCell({
           width: { size: colPct[c], type: WidthType.PERCENTAGE },
-          margins: { top: 24, bottom: 24, left: 48, right: 48 },
+          margins: { top: 28, bottom: 28, left: 60, right: 60 },
           borders: {
             top: { style: BorderStyle.SINGLE, size: 4, color: '475569' },
             bottom: { style: BorderStyle.SINGLE, size: 4, color: '475569' },
@@ -1218,14 +1231,31 @@ export async function convertPdfToWord(
       const textContent = await page.getTextContent();
       const stylesMap = (textContent as unknown as { styles?: Record<string, { fontFamily?: string }> }).styles;
 
+      // Detect all page-wide table grids FIRST so we never mistake any table border for an underline
+      const fullPageBand: ColumnBand = { left: 0, right: vp.width, width: vp.width };
+      const allPageTables = detectBorderedTablesInColumn(graphics.hSegs, graphics.vSegs, fullPageBand);
+
       const spans: PositionedSpan[] = [];
       // Filter horizontal segments that are TRUE underlines (not table borders):
-      // table borders touch vertical segments (vSegs) at corners/junctions; real underlines never do.
+      // 1) Must NOT lie inside any detected table grid bounding box
+      // 2) Must NOT touch any vertical border segment (vSegs) at corners/junctions
       const trueUnderlineSegs = graphics.hSegs.filter((seg) => {
         const len = seg.x2 - seg.x1;
         if (len < 6) return false;
+        const midX = (seg.x1 + seg.x2) / 2;
+        const insideTable = allPageTables.some(
+          (t) =>
+            midX >= t.minX - 4 &&
+            midX <= t.maxX + 4 &&
+            seg.y >= t.minY - 4 &&
+            seg.y <= t.maxY + 4
+        );
+        if (insideTable) return false;
         const touchesVertical = graphics.vSegs.some((v) => {
-          const nearX = Math.abs(v.x - seg.x1) <= 3 || Math.abs(v.x - seg.x2) <= 3 || (v.x >= seg.x1 - 2 && v.x <= seg.x2 + 2);
+          const nearX =
+            Math.abs(v.x - seg.x1) <= 3 ||
+            Math.abs(v.x - seg.x2) <= 3 ||
+            (v.x >= seg.x1 - 2 && v.x <= seg.x2 + 2);
           const nearY = seg.y >= v.y1 - 3 && seg.y <= v.y2 + 3;
           return nearX && nearY;
         });
