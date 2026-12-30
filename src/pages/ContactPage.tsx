@@ -16,10 +16,9 @@ import {
   validateMessageAntiSpam,
 } from '../utils/emailValidator';
 
-// Web3Forms public client-side endpoint — Cloudflare blocks server-side free-tier POSTs.
-// Your real email address stays 100% hidden on Web3Forms servers and never appears in the UI or code.
-const WEB3FORMS_KEY = import.meta.env.VITE_WEB3FORMS_ACCESS_KEY as string | undefined;
-const CONTACT_ENDPOINT = 'https://api.web3forms.com/submit';
+// Same-origin Vercel serverless endpoint using Gmail SMTP (nodemailer).
+// Your Gmail address and App Password stay 100% hidden on the server.
+const CONTACT_ENDPOINT = '/api/contact';
 
 export function ContactPage() {
   const [name, setName] = useState('');
@@ -81,22 +80,18 @@ export function ContactPage() {
     setIsSending(true);
 
     try {
-      if (!WEB3FORMS_KEY) {
-        throw new Error('Contact form is missing configuration. Please try again later.');
-      }
-
-      const formData = new FormData();
-      formData.append('access_key', WEB3FORMS_KEY);
-      formData.append('subject', `[PixWeave] ${subject} from ${name.trim()}`);
-      formData.append('from_name', name.trim());
-      formData.append('replyto', email.trim());
-      formData.append('email', email.trim());
-      formData.append('topic', subject);
-      formData.append('message', message.trim());
-
       const response = await fetch(CONTACT_ENDPOINT, {
         method: 'POST',
-        body: formData,
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          name: name.trim(),
+          email: email.trim(),
+          topic: subject,
+          message: message.trim(),
+        }),
       });
 
       const data = await response.json().catch(() => null);
@@ -112,7 +107,7 @@ export function ContactPage() {
     } catch (err) {
       const rawMsg = err instanceof Error ? err.message : '';
       if (rawMsg === 'Failed to fetch' || rawMsg.toLowerCase().includes('networkerror')) {
-        setError('Could not reach the mail service. Please check your internet connection and try again.');
+        setError('Could not reach the server. Please check your internet connection and try again.');
       } else {
         setError(
           rawMsg || 'Could not send your message right now. Please try again in a moment.'

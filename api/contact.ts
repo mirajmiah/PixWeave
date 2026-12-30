@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'http';
+import nodemailer from 'nodemailer';
 
 interface VercelRequest extends IncomingMessage {
   body?: {
@@ -12,6 +13,15 @@ interface VercelRequest extends IncomingMessage {
 interface VercelResponse extends ServerResponse {
   status: (code: number) => VercelResponse;
   json: (data: unknown) => void;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
@@ -44,51 +54,50 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       return;
     }
 
-    const accessKey = process.env.WEB3FORMS_ACCESS_KEY;
-    if (!accessKey) {
+    const gmailUser = process.env.GMAIL_USER;
+    const gmailPass = process.env.GMAIL_APP_PASSWORD;
+
+    if (!gmailUser || !gmailPass) {
       res.status(503).json({
         success: false,
         message:
-          'Contact service is not configured yet. Please add WEB3FORMS_ACCESS_KEY in Vercel Environment Variables and redeploy.',
+          'Gmail SMTP is not configured yet. Please add GMAIL_USER and GMAIL_APP_PASSWORD in Vercel Environment Variables and redeploy.',
       });
       return;
     }
 
-    const upstream = await fetch('https://api.web3forms.com/submit', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
+    const transporter = nodemailer.createTransport({
+      service: 'gmail',
+      auth: {
+        user: gmailUser,
+        pass: gmailPass.replace(/\s+/g, ''),
       },
-      body: JSON.stringify({
-        access_key: accessKey,
-        subject: `[PixWeave] ${topic} from ${name}`,
-        from_name: name,
-        replyto: email,
-        email,
-        topic,
-        message,
-      }),
     });
 
-    const data = (await upstream.json().catch(() => null)) as
-      | { success?: boolean; message?: string }
-      | null;
-
-    if (!upstream.ok || !data?.success) {
-      res.status(502).json({
-        success: false,
-        message: data?.message || 'Mail service could not deliver the message. Please try again.',
-      });
-      return;
-    }
+    await transporter.sendMail({
+      from: `"PixWeave Contact" <${gmailUser}>`,
+      to: gmailUser,
+      replyTo: `"${name}" <${email}>`,
+      subject: `[PixWeave] ${topic} from ${name}`,
+      text: `Name: ${name}\nEmail: ${email}\nTopic: ${topic}\n\nMessage:\n${message}`,
+      html: `
+        <div style="font-family: Arial, sans-serif; line-height: 1.5; color: #0f172a;">
+          <h2 style="margin: 0 0 12px; color: #4f46e5;">New PixWeave Contact Message</h2>
+          <p style="margin: 4px 0;"><strong>Name:</strong> ${escapeHtml(name)}</p>
+          <p style="margin: 4px 0;"><strong>Email:</strong> ${escapeHtml(email)}</p>
+          <p style="margin: 4px 0;"><strong>Topic:</strong> ${escapeHtml(topic)}</p>
+          <hr style="margin: 16px 0; border: none; border-top: 1px solid #e2e8f0;" />
+          <p style="white-space: pre-wrap; margin: 0;">${escapeHtml(message)}</p>
+        </div>
+      `,
+    });
 
     res.status(200).json({ success: true, message: 'Message sent successfully!' });
   } catch (err) {
     const detail = err instanceof Error ? err.message : 'Unexpected server error.';
     res.status(500).json({
       success: false,
-      message: `Server error: ${detail}`,
+      message: `Could not send email: ${detail}`,
     });
   }
 }
