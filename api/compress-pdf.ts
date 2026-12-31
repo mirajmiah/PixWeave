@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'http';
-import { PDFDocument } from 'pdf-lib';
+import { deflateSync, inflateSync } from 'zlib';
+import { PDFArray, PDFDocument, PDFName, PDFNumber, PDFRawStream, PDFRef } from 'pdf-lib';
 import { initWGhostscript } from '@wasmedia/wghostscript';
 
 type WGsInstance = Awaited<ReturnType<typeof initWGhostscript>>;
@@ -160,6 +161,189 @@ async function runGhostscriptPdfwrite(
   return out;
 }
 
+/**
+ * Safely compacts a Ghostscript page content stream outside literal (...) strings,
+ * hex <...> strings, <<...>> dicts, and % comments:
+ * - Strips redundant marked-content tags (/Span ... BDC, BMC, EMC) when removeMetadata is true
+ * - Rounds TJ kerning offsets (1/1000 em) to nearest integer (<0.001px diff, restores clean kerning)
+ * - Rounds other 3+ decimal floats to 2dp while preserving Tc/Tw/Tz/Tf/w/d/color operators verbatim
+ * Skips any stream containing inline images (BI ... ID ... EI).
+ */
+function compactContentStream(rawBuf: Buffer, stripMarkedContent: boolean): Buffer {
+  const raw = rawBuf.toString('latin1');
+  if (/\bBI\s/.test(raw) && /\sID\s/.test(raw) && /\sEI\b/.test(raw)) {
+    return rawBuf;
+  }
+
+  let out = '';
+  let i = 0;
+  let inArray = 0;
+
+  while (i < raw.length) {
+    const ch = raw[i];
+    if (ch === '%') {
+      const nl = raw.indexOf('\n', i + 1);
+      if (nl === -1) break;
+      i = nl + 1;
+      out += '\n';
+      continue;
+    }
+    if (ch === '(') {
+      let j = i + 1;
+      let depth = 1;
+      while (j < raw.length && depth > 0) {
+        if (raw[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (raw[j] === '(') depth++;
+        else if (raw[j] === ')') depth--;
+        j++;
+      }
+      out += raw.slice(i, j);
+      i = j;
+      continue;
+    }
+    if (ch === '<') {
+      if (raw[i + 1] === '<') {
+        const dictEnd = raw.indexOf('>>', i + 2);
+        if (dictEnd === -1) {
+          out += raw.slice(i);
+          break;
+        }
+        out += raw.slice(i, dictEnd + 2);
+        i = dictEnd + 2;
+        continue;
+      }
+      const hexEnd = raw.indexOf('>', i + 1);
+      if (hexEnd === -1) {
+        out += raw.slice(i);
+        break;
+      }
+      out += raw.slice(i, hexEnd + 1);
+      i = hexEnd + 1;
+      continue;
+    }
+
+    let next = raw.length;
+    const np = raw.indexOf('(', i);
+    const nh = raw.indexOf('<', i);
+    const nc = raw.indexOf('%', i);
+    if (np !== -1 && np < next) next = np;
+    if (nh !== -1 && nh < next) next = nh;
+    if (nc !== -1 && nc < next) next = nc;
+
+    let seg = raw.slice(i, next);
+    if (stripMarkedContent) {
+      seg = seg
+        .replace(/\/(?:Span|P|Artifact|Tag)\s*(?:\/R\d+|<<[^>]*>>)?\s*BDC\s*/g, '')
+        .replace(/\bBMC\s*/g, '')
+        .replace(/\bEMC\b\s*/g, '');
+    }
+
+    seg = seg.replace(/(\[|\]|-?\d+\.\d{2,})/g, (tok, _g, off, str) => {
+      if (tok === '[') {
+        inArray++;
+        return tok;
+      }
+      if (tok === ']') {
+        inArray = Math.max(0, inArray - 1);
+        return tok;
+      }
+      const tail = str.slice(off + tok.length, off + tok.length + 10);
+      if (/^\s*(?:Tc|Tw|Tz|Tf|w|d|rg|RG|k|K|g|G|sc|SC|scn|SCN)\b/.test(tail)) return tok;
+      const n = Number(tok);
+      if (!Number.isFinite(n)) return tok;
+      if (inArray > 0) return String(Math.round(n));
+      return String(Number(n.toFixed(2)));
+    });
+
+    seg = seg.replace(/[ \t]+/g, ' ').replace(/\r?\n+/g, '\n');
+    out += seg;
+    i = next;
+  }
+
+  return Buffer.from(out, 'latin1');
+}
+
+/**
+ * Post-processes Ghostscript output safely: strips leftover XML metadata/tag trees (if enabled),
+ * compacts page content-stream TJ kerning & verbose float noise, re-deflates Flate streams at
+ * level 9, and packs indirect objects into PDF 1.5 object streams. Never touches fonts or text.
+ */
+async function postCompactGhostscriptPdf(
+  gsBytes: Uint8Array,
+  expectedPages: number,
+  removeMetadata: boolean,
+  compactStreams: boolean
+): Promise<Uint8Array> {
+  try {
+    const doc = await PDFDocument.load(gsBytes);
+    if (removeMetadata) {
+      for (const k of ['Metadata', 'StructTreeRoot', 'MarkInfo', 'PieceInfo']) {
+        const ref = doc.catalog.get(PDFName.of(k));
+        if (ref instanceof PDFRef) doc.context.delete(ref);
+        doc.catalog.delete(PDFName.of(k));
+      }
+      if (doc.context.trailerInfo.Info instanceof PDFRef) {
+        doc.context.delete(doc.context.trailerInfo.Info);
+        delete doc.context.trailerInfo.Info;
+      }
+    }
+
+    const pageContentRefs = new Set<PDFRef>();
+    for (const page of doc.getPages()) {
+      const c = page.node.get(PDFName.of('Contents'));
+      if (c instanceof PDFRef) {
+        pageContentRefs.add(c);
+        const resolved = doc.context.lookup(c);
+        if (resolved instanceof PDFArray) {
+          for (let j = 0; j < resolved.size(); j++) {
+            const it = resolved.get(j);
+            if (it instanceof PDFRef) pageContentRefs.add(it);
+          }
+        }
+      } else if (c instanceof PDFArray) {
+        for (let j = 0; j < c.size(); j++) {
+          const it = c.get(j);
+          if (it instanceof PDFRef) pageContentRefs.add(it);
+        }
+      }
+    }
+
+    for (const [ref, obj] of doc.context.enumerateIndirectObjects()) {
+      if (!(obj instanceof PDFRawStream)) continue;
+      if (obj.dict.get(PDFName.of('Filter')) !== PDFName.of('FlateDecode')) continue;
+      if (obj.dict.get(PDFName.of('Subtype')) === PDFName.of('Image')) continue;
+      if (obj.dict.has(PDFName.of('DecodeParms'))) continue;
+      if (obj.contents.length < 256) continue;
+
+      try {
+        const inf = inflateSync(Buffer.from(obj.contents));
+        const processed =
+          compactStreams && pageContentRefs.has(ref)
+            ? compactContentStream(inf, removeMetadata)
+            : inf;
+        const comp = deflateSync(processed, { level: 9, memLevel: 9 });
+        if (comp.length < obj.contents.length) {
+          const nd = obj.dict.clone(doc.context);
+          nd.set(PDFName.of('Length'), PDFNumber.of(comp.length));
+          doc.context.assign(ref, PDFRawStream.of(nd, new Uint8Array(comp)));
+        }
+      } catch {
+        // skip unreadable stream safely
+      }
+    }
+
+    const out = await doc.save({ useObjectStreams: true });
+    const verify = await PDFDocument.load(out);
+    if (verify.getPageCount() !== expectedPages) return gsBytes;
+    return out.byteLength < gsBytes.byteLength ? out : gsBytes;
+  } catch {
+    return gsBytes;
+  }
+}
+
 function sendJson(res: VercelResponse, code: number, payload: unknown): void {
   if (typeof res.status === 'function' && typeof res.json === 'function') {
     res.status(code).json(payload);
@@ -270,9 +454,19 @@ export default async function handler(req: IncomingMessage, res: VercelResponse)
     let bestLabel = 'original';
     let targetStatus: 'none' | 'reached' | 'not-reached' | 'already-under' = 'none';
 
-    const tryCandidate = async (opts: GsRunOptions, label: string): Promise<Uint8Array | null> => {
+    const tryCandidate = async (
+      opts: GsRunOptions,
+      label: string,
+      compactStreams = true
+    ): Promise<Uint8Array | null> => {
       try {
-        const candidate = await runGhostscriptPdfwrite(gs, inputBytes, opts);
+        const gsRaw = await runGhostscriptPdfwrite(gs, inputBytes, opts);
+        const candidate = await postCompactGhostscriptPdf(
+          gsRaw,
+          origPageCount,
+          opts.removeMetadata,
+          compactStreams
+        );
         const checkDoc = await PDFDocument.load(candidate);
         if (checkDoc.getPageCount() !== origPageCount) {
           return null;
@@ -305,8 +499,8 @@ export default async function handler(req: IncomingMessage, res: VercelResponse)
       ];
       if (downsample) {
         passes.push({
-          opts: { preset: 'screen', dpi: 55, jpegQ: 35, downsample: true, grayscale, removeMetadata },
-          label: '/screen (55 DPI)',
+          opts: { preset: 'screen', dpi: 72, jpegQ: 35, downsample: true, grayscale, removeMetadata },
+          label: '/screen (72 DPI)',
         });
       }
 

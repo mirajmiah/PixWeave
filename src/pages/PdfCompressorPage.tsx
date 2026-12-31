@@ -298,7 +298,11 @@ export function PdfCompressorPage({ onNotify }: PdfCompressorPageProps) {
       );
 
       if (result.targetStatus === 'not-reached') {
-        onNotify('warning', 'Target size not fully reached', result.note);
+        onNotify(
+          'warning',
+          'Target below sharp-text limit',
+          `Best sharp result: ${formatBytes(result.compressedSize)} (${result.reductionPercent}% smaller).`
+        );
       } else {
         onNotify(
           'success',
