@@ -32,6 +32,19 @@ export interface PdfCompressionSettings {
   removeMetadata: boolean;
 }
 
+export interface PdfContentAnalysis {
+  pageCount: number;
+  embeddedImageCount: number;
+  imageFormats: string[];
+  maxImageWidth: number;
+  maxImageHeight: number;
+  imageBytes: number;
+  fontBytes: number;
+  contentBytes: number;
+  metadataOverheadBytes: number;
+  summaryNote: string;
+}
+
 export interface PdfBatchItem {
   id: string;
   file: File;
@@ -45,6 +58,7 @@ export interface PdfBatchItem {
   hasText: boolean;
   embeddedImageCount: number;
   contentProfile: PdfContentProfile;
+  analysis: PdfContentAnalysis;
   settings: PdfCompressionSettings;
   status: 'idle' | 'compressing' | 'done' | 'error';
   progressCurrent: number;
@@ -88,8 +102,8 @@ const PRESET_PROFILES: Record<
   { quality: number; dpi: CustomDpiOption; downsample: boolean; grayscale: boolean }
 > = {
   recommended: { quality: 78, dpi: 150, downsample: true, grayscale: false },
-  high: { quality: 58, dpi: 120, downsample: true, grayscale: false },
-  extreme: { quality: 38, dpi: 96, downsample: true, grayscale: false },
+  high: { quality: 56, dpi: 120, downsample: true, grayscale: false },
+  extreme: { quality: 34, dpi: 72, downsample: true, grayscale: false },
 };
 
 function detectFontObjects(pdfDoc: PDFDocument): boolean {
@@ -189,6 +203,62 @@ function formatKbShort(bytes: number): string {
   return `${Math.round(bytes / 1024)} KB`;
 }
 
+function buildPdfContentAnalysis(pdfDoc: PDFDocument): PdfContentAnalysis {
+  const breakdown = analyzePdfByteBreakdown(pdfDoc);
+  const formatsSet = new Set<string>();
+  let imageCount = 0;
+  let maxW = 0;
+  let maxH = 0;
+
+  for (const [, obj] of pdfDoc.context.enumerateIndirectObjects()) {
+    if (!(obj instanceof PDFRawStream)) continue;
+    if (obj.dict.get(PDFName.of('Subtype')) !== PDFName.of('Image')) continue;
+    imageCount++;
+    const wObj = obj.dict.get(PDFName.of('Width'));
+    const hObj = obj.dict.get(PDFName.of('Height'));
+    if (wObj instanceof PDFNumber) maxW = Math.max(maxW, wObj.asNumber());
+    if (hObj instanceof PDFNumber) maxH = Math.max(maxH, hObj.asNumber());
+
+    const f = getSingleStreamFilter(obj.dict, pdfDoc);
+    if (!f) formatsSet.add('RAW');
+    else if (f === PDFName.of('DCTDecode')) formatsSet.add('JPEG');
+    else if (f === PDFName.of('FlateDecode')) formatsSet.add('PNG/Flate');
+    else if (f === PDFName.of('JPXDecode')) formatsSet.add('JP2');
+    else if (f === PDFName.of('JBIG2Decode')) formatsSet.add('JBIG2');
+    else if (f === PDFName.of('CCITTFaxDecode')) formatsSet.add('CCITT');
+    else formatsSet.add(f.toString().replace(/^\//, ''));
+  }
+
+  const imageFormats = Array.from(formatsSet);
+  const metadataOverheadBytes = breakdown.otherBytes;
+
+  let summaryNote: string;
+  if (imageCount === 0) {
+    summaryNote = `No embedded raster images found. Size is mainly fonts (${formatKbShort(
+      breakdown.fontBytes
+    )}) and text/vectors (${formatKbShort(breakdown.contentBytes)}) — DPI/quality only affect PDFs with images.`;
+  } else {
+    summaryNote = `${imageCount} embedded ${imageCount === 1 ? 'image' : 'images'} (${imageFormats.join(
+      ', '
+    )}, ${formatKbShort(breakdown.imageBytes)}${
+      maxW > 0 ? `, up to ${maxW}×${maxH} px` : ''
+    }) eligible for optimization.`;
+  }
+
+  return {
+    pageCount: pdfDoc.getPageCount(),
+    embeddedImageCount: imageCount,
+    imageFormats,
+    maxImageWidth: maxW,
+    maxImageHeight: maxH,
+    imageBytes: breakdown.imageBytes,
+    fontBytes: breakdown.fontBytes,
+    contentBytes: breakdown.contentBytes,
+    metadataOverheadBytes,
+    summaryNote,
+  };
+}
+
 function countEmbeddedImages(pdfDoc: PDFDocument): number {
   let count = 0;
   for (const [, obj] of pdfDoc.context.enumerateIndirectObjects()) {
@@ -239,6 +309,7 @@ export async function inspectPdfForCompression(
   const { width: widthPt, height: heightPt } = firstPage.getSize();
   const embeddedImageCount = countEmbeddedImages(pdfDoc);
   const hasFonts = detectFontObjects(pdfDoc);
+  const analysis = buildPdfContentAnalysis(pdfDoc);
 
   let hasText = false;
   let totalCharsFound = 0;
@@ -312,6 +383,7 @@ export async function inspectPdfForCompression(
     hasText,
     embeddedImageCount,
     contentProfile,
+    analysis,
     settings: initialSettings ? { ...initialSettings } : { ...DEFAULT_COMPRESSION_SETTINGS },
     status: 'idle',
     progressCurrent: 0,
@@ -547,22 +619,21 @@ function deduplicateAllIdenticalStreams(pdfDoc: PDFDocument): number {
 }
 
 /**
- * Losslessly compresses uncompressed non-image streams AND re-deflates existing FlateDecode
- * streams (fonts, content streams, CMaps) when native zlib yields a smaller output.
+ * Losslessly compresses uncompressed streams AND re-deflates existing FlateDecode streams
+ * (content streams, fonts, CMaps, AND Flate/PNG-predictor images!) whenever zlib yields fewer bytes.
+ * Because this operates strictly below DecodeParms, image pixels and text rendering are 100% unchanged.
  */
-async function optimizeAllNonImageStreams(pdfDoc: PDFDocument): Promise<number> {
+async function optimizeAllFlateStreams(pdfDoc: PDFDocument): Promise<number> {
   if (typeof CompressionStream === 'undefined') return 0;
   let count = 0;
 
   for (const [ref, obj] of pdfDoc.context.enumerateIndirectObjects()) {
     if (!(obj instanceof PDFRawStream)) continue;
-    if (obj.dict.get(PDFName.of('Subtype')) === PDFName.of('Image')) continue;
 
     const rawFilter = obj.dict.get(PDFName.of('Filter'));
     const singleFilter = getSingleStreamFilter(obj.dict, pdfDoc);
     const hasFilter = Boolean(rawFilter);
-    const isPureFlate =
-      singleFilter === PDFName.of('FlateDecode') && !obj.dict.has(PDFName.of('DecodeParms'));
+    const isPureFlate = singleFilter === PDFName.of('FlateDecode');
 
     if (hasFilter && !isPureFlate) continue;
 
@@ -663,7 +734,22 @@ async function decodeRawOrFlateImageToCanvas(
       const lookupRaw = cs.get(3);
       const lookupObj = lookupRaw instanceof PDFRef ? pdfDoc.context.lookup(lookupRaw) : lookupRaw;
       if (lookupObj instanceof PDFRawStream) {
-        paletteLut = lookupObj.contents;
+        const palFilter = getSingleStreamFilter(lookupObj.dict, pdfDoc);
+        if (palFilter === PDFName.of('FlateDecode')) {
+          try {
+            const ds = new DecompressionStream('deflate');
+            const w = ds.writable.getWriter();
+            w.write(lookupObj.contents.slice());
+            w.close();
+            paletteLut = new Uint8Array(await new Response(ds.readable).arrayBuffer());
+          } catch {
+            return null;
+          }
+        } else if (!lookupObj.dict.get(PDFName.of('Filter'))) {
+          paletteLut = lookupObj.contents;
+        } else {
+          return null;
+        }
       } else if (lookupObj instanceof PDFHexString || lookupObj instanceof PDFString) {
         paletteLut = lookupObj.asBytes();
       }
@@ -971,6 +1057,8 @@ async function recompressEmbeddedImagesInPlace(
         newDict.set(PDFName.of('BitsPerComponent'), PDFNumber.of(8));
         newDict.set(PDFName.of('Length'), PDFNumber.of(compressedBytes.length));
         newDict.delete(PDFName.of('DecodeParms'));
+        newDict.delete(PDFName.of('Decode'));
+        newDict.delete(PDFName.of('ColorTransform'));
 
         pdfDoc.context.assign(ref, PDFRawStream.of(newDict, compressedBytes));
         replacedCount++;
@@ -988,7 +1076,7 @@ async function recompressEmbeddedImagesInPlace(
   } else {
     garbageCollectUnusedObjects(pdfDoc);
   }
-  await optimizeAllNonImageStreams(pdfDoc);
+  await optimizeAllFlateStreams(pdfDoc);
   // Second deduplication pass catches streams that became identical after re-deflation
   const postDups = deduplicateAllIdenticalStreams(pdfDoc);
   garbageCollectUnusedObjects(pdfDoc);
@@ -1148,7 +1236,7 @@ export async function compressPdfDocument(
     let lossDups = deduplicateAllIdenticalStreams(losslessDoc);
     if (effective.removeMetadata) stripPdfMetadataInPlace(losslessDoc);
     else garbageCollectUnusedObjects(losslessDoc);
-    await optimizeAllNonImageStreams(losslessDoc);
+    await optimizeAllFlateStreams(losslessDoc);
     lossDups += deduplicateAllIdenticalStreams(losslessDoc);
     garbageCollectUnusedObjects(losslessDoc);
     const breakdown = analyzePdfByteBreakdown(losslessDoc);

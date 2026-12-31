@@ -644,6 +644,29 @@ export function PdfCompressorPage({ onNotify }: PdfCompressorPageProps) {
                         )}
                       </div>
 
+                      {/* Actual PDF Content Analysis (measured before compression) */}
+                      <div className="mt-2.5 rounded-lg border border-slate-100 bg-slate-50 px-3 py-2 text-[11px] leading-relaxed text-slate-600">
+                        <div className="flex flex-wrap gap-x-3 gap-y-0.5 font-medium text-slate-700">
+                          <span>
+                            Images: <strong>{item.analysis.embeddedImageCount}</strong> (
+                            {formatBytes(item.analysis.imageBytes)})
+                          </span>
+                          <span>
+                            Fonts: <strong>{formatBytes(item.analysis.fontBytes)}</strong>
+                          </span>
+                          <span>
+                            Text/Vectors: <strong>{formatBytes(item.analysis.contentBytes)}</strong>
+                          </span>
+                          <span>
+                            Other/Meta:{' '}
+                            <strong>{formatBytes(item.analysis.metadataOverheadBytes)}</strong>
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-[10px] text-slate-500">
+                          {item.analysis.summaryNote}
+                        </p>
+                      </div>
+
                       {/* Compressing Progress */}
                       {item.status === 'compressing' && (
                         <div className="mt-3 rounded-xl border border-indigo-100 bg-indigo-50/70 p-2.5">
