@@ -1599,19 +1599,24 @@ export async function compressPdfDocument(
 }
 
 /**
- * Renders a specific page from raw PDF bytes to a data URL for Before-and-After comparison.
+ * Renders a specific page from raw PDF bytes to a high-DPI PNG object URL for crisp
+ * Before-and-After comparison (caller should revoke the returned blob URL when finished).
  */
 export async function renderPdfPageComparison(
   bytes: Uint8Array,
   pageNumber: number,
-  scale = 1.6
+  scale = 3.0
 ): Promise<string> {
   const loadingTask = pdfjsLib.getDocument({ data: bytes.slice() });
   const pdfDoc = await loadingTask.promise;
   try {
     const safePage = Math.max(1, Math.min(pageNumber, pdfDoc.numPages));
     const page = await pdfDoc.getPage(safePage);
-    const vp = page.getViewport({ scale });
+    const baseVp = page.getViewport({ scale: 1 });
+    // Cap max pixel side at 3600px so huge posters don't blow up browser RAM while A4 stays crisp (1786×2526 at 3x)
+    const maxAllowedScale = 3600 / Math.max(baseVp.width, baseVp.height, 1);
+    const safeScale = Math.min(scale, maxAllowedScale);
+    const vp = page.getViewport({ scale: safeScale });
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(vp.width));
     canvas.height = Math.max(1, Math.round(vp.height));
@@ -1620,10 +1625,15 @@ export async function renderPdfPageComparison(
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     await page.render({ canvas, canvasContext: ctx, viewport: vp }).promise;
-    const url = canvas.toDataURL('image/png');
+    const blob = await new Promise<Blob>((resolve, reject) =>
+      canvas.toBlob(
+        (b) => (b ? resolve(b) : reject(new Error('Failed to encode preview image.'))),
+        'image/png'
+      )
+    );
     canvas.width = 0;
     canvas.height = 0;
-    return url;
+    return URL.createObjectURL(blob);
   } finally {
     if (typeof loadingTask.destroy === 'function') {
       await loadingTask.destroy();

@@ -17,6 +17,8 @@ import {
   ChevronLeft,
   ChevronRight,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { FileSizeUnit } from '../types/image';
 import {
@@ -94,6 +96,7 @@ export function PdfCompressorPage({ onNotify }: PdfCompressorPageProps) {
   const [comparePage, setComparePage] = useState(1);
   const [compareBeforeUrl, setCompareBeforeUrl] = useState<string | null>(null);
   const [compareAfterUrl, setCompareAfterUrl] = useState<string | null>(null);
+  const [compareZoom, setCompareZoom] = useState(1);
   const [isRenderingCompare, setIsRenderingCompare] = useState(false);
 
   const replaceInputRef = useRef<HTMLInputElement | null>(null);
@@ -353,27 +356,51 @@ export function PdfCompressorPage({ onNotify }: PdfCompressorPageProps) {
     }
   };
 
-  // Load side-by-side comparison renders whenever compare modal opens or page changes
+  // Load side-by-side high-DPI comparison renders whenever compare modal opens or page changes
   const compareItem = items.find((i) => i.id === compareItemId) ?? null;
+  const compareBeforeBytes = compareItem?.bytes ?? null;
+  const compareAfterBytes = compareItem?.result?.bytes ?? null;
+
   useEffect(() => {
-    if (!compareItem || !compareItem.result) {
+    if (!compareItemId) return;
+    setCompareZoom(1);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCompareItemId(null);
+    };
+    window.addEventListener('keydown', onKey);
+    document.body.style.overflow = 'hidden';
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = '';
+    };
+  }, [compareItemId]);
+
+  useEffect(() => {
+    if (!compareBeforeBytes || !compareAfterBytes) {
       setCompareBeforeUrl(null);
       setCompareAfterUrl(null);
       return;
     }
 
     let cancelled = false;
+    const createdUrls: string[] = [];
     setIsRenderingCompare(true);
 
+    // Render at crisp 3x scale (~216 DPI on A4 = 1786×2526 px; 4x more pixels than old 1.5x)
+    const renderScale = Math.min(3.5, Math.max(3.0, (window.devicePixelRatio || 1) * 1.5));
+
     Promise.all([
-      renderPdfPageComparison(compareItem.bytes, comparePage, 1.5),
-      renderPdfPageComparison(compareItem.result.bytes, comparePage, 1.5),
+      renderPdfPageComparison(compareBeforeBytes, comparePage, renderScale),
+      renderPdfPageComparison(compareAfterBytes, comparePage, renderScale),
     ])
       .then(([beforeUrl, afterUrl]) => {
-        if (!cancelled) {
-          setCompareBeforeUrl(beforeUrl);
-          setCompareAfterUrl(afterUrl);
+        createdUrls.push(beforeUrl, afterUrl);
+        if (cancelled) {
+          createdUrls.forEach((u) => URL.revokeObjectURL(u));
+          return;
         }
+        setCompareBeforeUrl(beforeUrl);
+        setCompareAfterUrl(afterUrl);
       })
       .catch(() => {
         if (!cancelled) {
@@ -386,8 +413,9 @@ export function PdfCompressorPage({ onNotify }: PdfCompressorPageProps) {
 
     return () => {
       cancelled = true;
+      createdUrls.forEach((u) => URL.revokeObjectURL(u));
     };
-  }, [compareItem, comparePage, onNotify]);
+  }, [compareBeforeBytes, compareAfterBytes, comparePage, onNotify]);
 
   const completedItems = items.filter((i) => i.result);
   const totalOriginalBytes = completedItems.reduce((acc, i) => acc + i.size, 0);
@@ -1150,9 +1178,15 @@ export function PdfCompressorPage({ onNotify }: PdfCompressorPageProps) {
 
       {/* Before-and-After Visual Comparison Modal */}
       {compareItem && compareItem.result && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/75 p-4 backdrop-blur-xs">
-          <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/75 p-2 backdrop-blur-xs sm:p-4"
+          onClick={() => setCompareItemId(null)}
+        >
+          <div
+            className="flex h-[94vh] w-full max-w-7xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 sm:px-5">
               <div>
                 <h2 className="text-sm font-bold text-slate-900 sm:text-base">
                   Before &amp; After Preview &mdash; {compareItem.name}
@@ -1163,7 +1197,39 @@ export function PdfCompressorPage({ onNotify }: PdfCompressorPageProps) {
                   {compareItem.result.reductionPercent}% smaller)
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {/* Zoom controls so users can inspect dense text & diagrams up close */}
+                <div className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 px-1.5 py-1 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setCompareZoom((z) => Math.max(1, Number((z - 0.5).toFixed(1))))}
+                    disabled={compareZoom <= 1}
+                    className="rounded p-1 hover:bg-white disabled:opacity-40"
+                    aria-label="Zoom out"
+                    title="Zoom out"
+                  >
+                    <ZoomOut className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCompareZoom(1)}
+                    className="min-w-[44px] px-1 text-center font-mono font-semibold text-slate-700"
+                    title="Reset zoom to 100%"
+                  >
+                    {Math.round(compareZoom * 100)}%
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCompareZoom((z) => Math.min(3, Number((z + 0.5).toFixed(1))))}
+                    disabled={compareZoom >= 3}
+                    className="rounded p-1 hover:bg-white disabled:opacity-40"
+                    aria-label="Zoom in"
+                    title="Zoom in"
+                  >
+                    <ZoomIn className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
                 <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs">
                   <button
                     type="button"
@@ -1192,42 +1258,49 @@ export function PdfCompressorPage({ onNotify }: PdfCompressorPageProps) {
                   onClick={() => setCompareItemId(null)}
                   className="rounded-lg p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900"
                   aria-label="Close comparison"
+                  title="Close (Esc)"
                 >
                   <X className="h-5 w-5" />
                 </button>
               </div>
             </div>
 
-            <div className="flex-1 overflow-auto bg-slate-100 p-4 sm:p-6">
+            <div className="flex-1 overflow-auto bg-slate-100 p-3 sm:p-5">
               {isRenderingCompare ? (
                 <div className="flex h-72 flex-col items-center justify-center gap-2 text-slate-600">
                   <Loader2 className="h-6 w-6 animate-spin text-emerald-600" />
-                  <p className="text-xs font-medium">Rendering page {comparePage}...</p>
+                  <p className="text-xs font-medium">Rendering HD preview of page {comparePage}...</p>
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                  <div className="rounded-xl border border-slate-200 bg-white p-3">
+                  <div className="overflow-auto rounded-xl border border-slate-200 bg-white p-3">
                     <p className="mb-2 text-xs font-bold text-slate-700">
                       Original ({formatBytes(compareItem.result.originalSize)})
                     </p>
                     {compareBeforeUrl && (
-                      <img
-                        src={compareBeforeUrl}
-                        alt={`Original page ${comparePage}`}
-                        className="w-full rounded border border-slate-200 object-contain"
-                      />
+                      <div className="overflow-auto rounded border border-slate-200 bg-white">
+                        <img
+                          src={compareBeforeUrl}
+                          alt={`Original page ${comparePage}`}
+                          className="block max-w-none"
+                          style={{ width: `${compareZoom * 100}%`, height: 'auto' }}
+                        />
+                      </div>
                     )}
                   </div>
-                  <div className="rounded-xl border border-emerald-200 bg-white p-3">
+                  <div className="overflow-auto rounded-xl border border-emerald-200 bg-white p-3">
                     <p className="mb-2 text-xs font-bold text-emerald-700">
                       Compressed ({formatBytes(compareItem.result.compressedSize)})
                     </p>
                     {compareAfterUrl && (
-                      <img
-                        src={compareAfterUrl}
-                        alt={`Compressed page ${comparePage}`}
-                        className="w-full rounded border border-slate-200 object-contain"
-                      />
+                      <div className="overflow-auto rounded border border-slate-200 bg-white">
+                        <img
+                          src={compareAfterUrl}
+                          alt={`Compressed page ${comparePage}`}
+                          className="block max-w-none"
+                          style={{ width: `${compareZoom * 100}%`, height: 'auto' }}
+                        />
+                      </div>
                     )}
                   </div>
                 </div>
