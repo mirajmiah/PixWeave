@@ -1188,6 +1188,71 @@ function resolveEffectiveParams(settings: PdfCompressionSettings): {
   };
 }
 
+const SERVER_GS_MAX_BYTES = 4_200_000; // safely below Vercel's 4.5 MB request body cap
+
+interface ServerGsResponse {
+  bytes: Uint8Array;
+  preset: string;
+  targetStatus: CompressedPdfResult['targetStatus'];
+}
+
+/**
+ * Calls the server-side Ghostscript 10.x pdfwrite engine (`/api/compress-pdf`) which subsets
+ * embedded fonts, optimizes streams/xrefs, removes redundant objects, and downsamples images
+ * without rasterizing selectable text. Returns null when unavailable or file exceeds body limit.
+ */
+async function tryGhostscriptServerCompression(
+  item: PdfBatchItem,
+  settings: PdfCompressionSettings,
+  effective: ReturnType<typeof resolveEffectiveParams>,
+  targetBytes: number
+): Promise<ServerGsResponse | null> {
+  if (item.size > SERVER_GS_MAX_BYTES) return null;
+  if (typeof fetch !== 'function') return null;
+
+  const qs = new URLSearchParams({
+    mode: settings.mode,
+    quality: String(Math.round(effective.quality * 100)),
+    dpi: String(effective.dpi),
+    downsample: String(effective.downsample),
+    grayscale: String(effective.grayscale),
+    removeMetadata: String(effective.removeMetadata),
+  });
+  if (targetBytes > 0) qs.set('targetBytes', String(targetBytes));
+
+  try {
+    const resp = await fetch(`/api/compress-pdf?${qs.toString()}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/pdf' },
+      body: item.bytes.slice().buffer as ArrayBuffer,
+    });
+    if (!resp.ok) return null;
+    const ct = resp.headers.get('content-type') || '';
+    if (!ct.includes('application/pdf')) return null;
+
+    const ab = await resp.arrayBuffer();
+    const bytes = new Uint8Array(ab);
+    if (bytes.byteLength === 0) return null;
+
+    // Double-check PDF validity & page count client-side
+    const verified = await PDFDocument.load(bytes);
+    if (verified.getPageCount() !== item.pageCount) return null;
+
+    const preset = resp.headers.get('x-gs-preset') || '/ebook';
+    const rawTargetStatus = resp.headers.get('x-target-status');
+    const targetStatus: CompressedPdfResult['targetStatus'] =
+      rawTargetStatus === 'reached' ||
+      rawTargetStatus === 'not-reached' ||
+      rawTargetStatus === 'already-under'
+        ? rawTargetStatus
+        : 'none';
+
+    return { bytes, preset, targetStatus };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Compresses a PDF intelligently while protecting selectable text, fonts, and vectors.
  */
@@ -1214,6 +1279,87 @@ export async function compressPdfDocument(
   const targetBytes = hasTarget
     ? Math.max(2048, Math.round(settings.sizeUnit === 'MB' ? targetVal * 1024 * 1024 : targetVal * 1024))
     : 0;
+
+  // Primary engine: Server-side Ghostscript 10.x pdfwrite (subsets embedded fonts + full optimization)
+  if (hasTarget && targetBytes >= item.size) {
+    const baseName = sanitizeFilename(stripExtension(item.name), 'document');
+    const filename = `${baseName}-compressed.pdf`;
+    const blob = new Blob([item.bytes.slice().buffer as ArrayBuffer], { type: 'application/pdf' });
+    return {
+      blob,
+      bytes: item.bytes,
+      filename,
+      originalSize: item.size,
+      compressedSize: item.size,
+      savedBytes: 0,
+      reductionPercent: 0,
+      originalPageCount: item.pageCount,
+      finalPageCount: item.pageCount,
+      imagesOptimized: 0,
+      duplicatesRemoved: 0,
+      textPreservedSharp: true,
+      strategyLabel: 'Original File (Already Under Target)',
+      targetStatus: 'already-under',
+      note: `Original file (${Math.round(item.size / 1024)} KB) is already under your target limit.`,
+    };
+  }
+
+  if (item.size <= SERVER_GS_MAX_BYTES) {
+    onProgress?.(1, 2, 'Optimizing PDF with Ghostscript (font subsetting & stream compression)...');
+    const gsRes = await tryGhostscriptServerCompression(item, settings, effective, targetBytes);
+    if (gsRes) {
+      onProgress?.(item.pageCount, item.pageCount, 'Verifying output PDF...');
+      const bestBytes = gsRes.bytes.byteLength < item.size ? gsRes.bytes : item.bytes;
+      const compressedSize = bestBytes.byteLength;
+      const savedBytes = Math.max(0, item.size - compressedSize);
+      const reductionPercent =
+        item.size > 0 ? Math.max(0, Number(((savedBytes / item.size) * 100).toFixed(1))) : 0;
+
+      const baseName = sanitizeFilename(stripExtension(item.name), 'document');
+      const filename = `${baseName}-compressed.pdf`;
+      const blob = new Blob([bestBytes.slice().buffer as ArrayBuffer], { type: 'application/pdf' });
+
+      const finalTargetStatus: CompressedPdfResult['targetStatus'] = hasTarget
+        ? compressedSize <= targetBytes
+          ? 'reached'
+          : 'not-reached'
+        : gsRes.targetStatus;
+
+      const strategyLabel =
+        bestBytes === item.bytes
+          ? 'Already Optimal (Ghostscript Verified)'
+          : `Ghostscript pdfwrite (${gsRes.preset} • Text 100% Sharp)`;
+
+      let note: string;
+      if (hasTarget && finalTargetStatus === 'reached') {
+        note = `Target reached using Ghostscript ${gsRes.preset} while keeping text sharp and selectable.`;
+      } else if (hasTarget && finalTargetStatus === 'not-reached') {
+        note = `Target (${Math.round(targetBytes / 1024)} KB) could not be reached safely without rasterizing text. Best Ghostscript sharp result is ${Math.round(compressedSize / 1024)} KB (${gsRes.preset}).`;
+      } else if (bestBytes === item.bytes) {
+        note = 'This PDF is already tightly optimized — returned unchanged to preserve 100% quality.';
+      } else {
+        note = `Optimized with Ghostscript ${gsRes.preset} — fonts subsetted, streams compressed, selectable text & layout preserved.`;
+      }
+
+      return {
+        blob,
+        bytes: bestBytes,
+        filename,
+        originalSize: item.size,
+        compressedSize,
+        savedBytes,
+        reductionPercent,
+        originalPageCount: item.pageCount,
+        finalPageCount: item.pageCount,
+        imagesOptimized: item.embeddedImageCount,
+        duplicatesRemoved: 0,
+        textPreservedSharp: true,
+        strategyLabel,
+        targetStatus: finalTargetStatus,
+        note,
+      };
+    }
+  }
 
   let outBytes: Uint8Array = item.bytes;
   let imagesOptimized = 0;

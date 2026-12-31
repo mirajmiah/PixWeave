@@ -1,4 +1,10 @@
 {
+  "functions": {
+    "api/compress-pdf.ts": {
+      "includeFiles": "node_modules/@wasmedia/wghostscript/dist/**",
+      "maxDuration": 60
+    }
+  },
   "rewrites": [
     {
       "source": "/((?!api/).*)",
