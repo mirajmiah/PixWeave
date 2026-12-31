@@ -48,8 +48,8 @@ export function Footer() {
                 </Link>
               </li>
               <li>
-                <Link to="/pdf-resizer" className="text-slate-600 transition hover:text-indigo-600">
-                  PDF Resizer
+                <Link to="/pdf-compressor" className="text-slate-600 transition hover:text-indigo-600">
+                  PDF Compressor
                 </Link>
               </li>
               <li>

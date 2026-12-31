@@ -97,21 +97,21 @@ export function HomePage() {
         </Link>
 
         <Link
-          to="/pdf-resizer"
+          to="/pdf-compressor"
           className="group flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-7 shadow-2xs transition hover:border-emerald-300 hover:shadow-lg"
         >
           <div>
             <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-emerald-600 text-white">
               <FileDown className="h-6 w-6" />
             </div>
-            <h2 className="mt-5 text-xl font-bold text-slate-900">PDF Resizer</h2>
+            <h2 className="mt-5 text-xl font-bold text-slate-900">PDF Compressor</h2>
             <p className="mt-2 text-sm leading-relaxed text-slate-600">
-              Change PDF page size (A4, Letter, Custom) or compress PDF file size to fit any KB or
-              MB limit.
+              Reduce PDF file size without blurring text. Choose smart presets, exact KB/MB targets
+              &amp; batch export as ZIP.
             </p>
           </div>
           <div className="mt-6 inline-flex w-fit items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white transition group-hover:bg-emerald-700">
-            Resize PDF
+            Compress PDF
             <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
           </div>
         </Link>

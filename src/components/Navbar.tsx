@@ -7,7 +7,7 @@ const primaryLinks = [
   { to: '/', label: 'Home' },
   { to: '/resizer', label: 'Resizer' },
   { to: '/image-to-pdf', label: 'Img to PDF' },
-  { to: '/pdf-resizer', label: 'PDF Resizer' },
+  { to: '/pdf-compressor', label: 'PDF Compressor' },
   { to: '/ocr', label: 'Image to Text' },
   { to: '/document-scanner', label: 'Scanner' },
 ];

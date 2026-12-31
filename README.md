@@ -16,7 +16,7 @@ PixWeave runs 100% locally in your web browser — your photos, documents, and a
 
 ### PDF Tools
 - **Image to PDF** — Combine multiple images into **one single multi-page PDF** with drag-and-drop reordering, rotation, page sizes (`A4`, `A3`, `A5`, `Letter`, `Legal`, `Original`, `Custom`), orientation, margins, placement modes & live preview.
-- **PDF Resizer** — Smart vector-preserving PDF optimizer (metadata stripping, stream deflate, hybrid image-only compression) with page resizing, quality slider, and **Max KB / MB** target sizing.
+- **PDF Compressor** — Smart vector-preserving PDF optimizer (metadata stripping, stream deflate, duplicate image deduplication, Flate/JPEG image compression) with Recommended/High/Extreme/Custom presets, exact **Target KB / MB** sizing, Before/After visual compare, and batch ZIP export.
 - **PDF to JPG / PNG** — Convert all, selected, or custom page ranges to separate high-resolution JPG/PNG images (`72–600 DPI`) with individual or Download All export.
 - **Merge PDF** — Losslessly combine multiple PDFs into one document using `copyPages()`, reorder files or individual pages, select ranges, rotate, preserve metadata & add PDF bookmarks.
 - **PDF to Word (.DOCX)** — Convert PDFs into editable `.docx` files with page size, multi-column detection, table detection, and formatting preservation.

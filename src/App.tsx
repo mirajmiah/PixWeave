@@ -9,7 +9,7 @@ import { createId } from './utils/format';
 import { HomePage } from './pages/HomePage';
 import { ResizerPage } from './pages/ResizerPage';
 import { PdfConverterPage } from './pages/PdfConverterPage';
-import { PdfResizerPage } from './pages/PdfResizerPage';
+import { PdfCompressorPage } from './pages/PdfCompressorPage';
 import { BgRemoverPage } from './pages/BgRemoverPage';
 import { CollageMakerPage } from './pages/CollageMakerPage';
 import { PdfToImagePage } from './pages/PdfToImagePage';
@@ -58,7 +58,8 @@ export function App() {
           <Route path="/" element={<HomePage />} />
           <Route path="/resizer" element={<ResizerPage onNotify={handleNotify} />} />
           <Route path="/image-to-pdf" element={<PdfConverterPage onNotify={handleNotify} />} />
-          <Route path="/pdf-resizer" element={<PdfResizerPage onNotify={handleNotify} />} />
+          <Route path="/pdf-compressor" element={<PdfCompressorPage onNotify={handleNotify} />} />
+          <Route path="/pdf-resizer" element={<Navigate to="/pdf-compressor" replace />} />
           <Route path="/bg-remover" element={<BgRemoverPage onNotify={handleNotify} />} />
           <Route path="/collage-maker" element={<CollageMakerPage onNotify={handleNotify} />} />
           <Route path="/pdf-to-image" element={<PdfToImagePage onNotify={handleNotify} />} />
