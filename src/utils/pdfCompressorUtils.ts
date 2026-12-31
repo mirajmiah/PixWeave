@@ -346,11 +346,12 @@ function stripPdfMetadataInPlace(pdfDoc: PDFDocument): void {
 }
 
 /**
- * Deduplicates identical indirect image XObject streams across pages by hashing stream size & prefix bytes,
- * then remapping page resource XObject references safely.
+ * Deduplicates ALL byte-for-byte identical indirect streams (embedded fonts `FontFile2`/`FontFile3`,
+ * `ToUnicode` CMaps, `ICCBased` profiles, `Form`/`Image` XObjects, repeated content streams)
+ * and rewrites every reachable PDFRef across dicts and arrays without altering rendering or text.
  */
-function deduplicateIdenticalImages(pdfDoc: PDFDocument): number {
-  const seenBySig = new Map<string, PDFRef>();
+function deduplicateAllIdenticalStreams(pdfDoc: PDFDocument): number {
+  const seenBySig = new Map<string, PDFRef[]>();
   const remap = new Map<PDFRef, PDFRef>();
 
   const makeSignature = (stream: PDFRawStream): string => {
@@ -361,67 +362,92 @@ function deduplicateIdenticalImages(pdfDoc: PDFDocument): number {
     for (let i = 0; i < len && sample.length < 64; i += step) {
       sample += raw[i].toString(16).padStart(2, '0');
     }
+    const sub = stream.dict.get(PDFName.of('Subtype'))?.toString() ?? '';
+    const filter = stream.dict.get(PDFName.of('Filter'))?.toString() ?? '';
+    const len1 = stream.dict.get(PDFName.of('Length1'))?.toString() ?? '';
+    const n = stream.dict.get(PDFName.of('N'))?.toString() ?? '';
     const w = stream.dict.get(PDFName.of('Width'))?.toString() ?? '';
     const h = stream.dict.get(PDFName.of('Height'))?.toString() ?? '';
-    const filter = stream.dict.get(PDFName.of('Filter'))?.toString() ?? '';
-    return `${len}:${w}x${h}:${filter}:${sample}`;
+    return `${len}:${sub}:${filter}:${len1}:${n}:${w}x${h}:${sample}`;
   };
 
-  const candidates: [PDFRef, PDFRawStream][] = [];
   for (const [ref, obj] of pdfDoc.context.enumerateIndirectObjects()) {
-    if (obj instanceof PDFRawStream && obj.dict.get(PDFName.of('Subtype')) === PDFName.of('Image')) {
-      if (obj.contents.length >= 1024) {
-        candidates.push([ref, obj]);
-      }
-    }
-  }
+    if (!(obj instanceof PDFRawStream)) continue;
+    if (obj.contents.length < 256) continue;
 
-  for (const [ref, stream] of candidates) {
-    const sig = makeSignature(stream);
-    const canonical = seenBySig.get(sig);
-    if (!canonical) {
-      seenBySig.set(sig, ref);
+    const sig = makeSignature(obj);
+    const bucket = seenBySig.get(sig);
+    if (!bucket) {
+      seenBySig.set(sig, [ref]);
       continue;
     }
-    const canonObj = pdfDoc.context.lookup(canonical);
-    if (canonObj instanceof PDFRawStream && canonObj.contents.length === stream.contents.length) {
-      let identical = true;
-      for (let i = 0; i < stream.contents.length; i++) {
-        if (canonObj.contents[i] !== stream.contents[i]) {
-          identical = false;
+
+    let matchedCanon: PDFRef | null = null;
+    for (const canonRef of bucket) {
+      const canonObj = pdfDoc.context.lookup(canonRef);
+      if (canonObj instanceof PDFRawStream && canonObj.contents.length === obj.contents.length) {
+        let identical = true;
+        for (let i = 0; i < obj.contents.length; i++) {
+          if (canonObj.contents[i] !== obj.contents[i]) {
+            identical = false;
+            break;
+          }
+        }
+        if (identical) {
+          matchedCanon = canonRef;
           break;
         }
       }
-      if (identical) {
-        remap.set(ref, canonical);
-      }
+    }
+
+    if (matchedCanon) {
+      remap.set(ref, matchedCanon);
+    } else {
+      bucket.push(ref);
     }
   }
 
   if (remap.size === 0) return 0;
 
-  const rewriteDictRefs = (dict: PDFDict) => {
-    for (const key of dict.keys()) {
-      const val = dict.get(key);
-      if (val instanceof PDFRef && remap.has(val)) {
-        dict.set(key, remap.get(val)!);
-      } else if (val instanceof PDFDict) {
-        rewriteDictRefs(val);
+  // Remap all references across every reachable indirect object (dicts, arrays, stream dicts)
+  const visited = new Set<PDFRef>();
+  const rewriteVal = (val: unknown) => {
+    if (val instanceof PDFRef) {
+      if (visited.has(val)) return;
+      visited.add(val);
+      const target = pdfDoc.context.lookup(val);
+      if (target) rewriteVal(target);
+      return;
+    }
+    if (val instanceof PDFDict) {
+      for (const key of val.keys()) {
+        const entry = val.get(key);
+        if (entry instanceof PDFRef && remap.has(entry)) {
+          val.set(key, remap.get(entry)!);
+        } else {
+          rewriteVal(entry);
+        }
+      }
+      return;
+    }
+    if (val instanceof PDFRawStream) {
+      rewriteVal(val.dict);
+      return;
+    }
+    if (val instanceof PDFArray) {
+      for (let i = 0; i < val.size(); i++) {
+        const entry = val.get(i);
+        if (entry instanceof PDFRef && remap.has(entry)) {
+          val.set(i, remap.get(entry)!);
+        } else {
+          rewriteVal(entry);
+        }
       }
     }
   };
 
-  for (const page of pdfDoc.getPages()) {
-    const res = page.node.get(PDFName.of('Resources'));
-    const resDict = res instanceof PDFRef ? pdfDoc.context.lookup(res) : res;
-    if (resDict instanceof PDFDict) {
-      const xobj = resDict.get(PDFName.of('XObject'));
-      const xobjDict = xobj instanceof PDFRef ? pdfDoc.context.lookup(xobj) : xobj;
-      if (xobjDict instanceof PDFDict) {
-        rewriteDictRefs(xobjDict);
-      }
-    }
-  }
+  rewriteVal(pdfDoc.catalog);
+  if (pdfDoc.context.trailerInfo.Root) rewriteVal(pdfDoc.context.trailerInfo.Root);
 
   for (const dupRef of remap.keys()) {
     pdfDoc.context.delete(dupRef);
@@ -430,29 +456,45 @@ function deduplicateIdenticalImages(pdfDoc: PDFDocument): number {
 }
 
 /**
- * Losslessly compresses uncompressed non-image streams using standard deflate (`FlateDecode`).
+ * Losslessly compresses uncompressed non-image streams AND re-deflates existing FlateDecode
+ * streams (fonts, content streams, CMaps) when native zlib yields a smaller output.
  */
-async function deflateUncompressedStreams(pdfDoc: PDFDocument): Promise<number> {
+async function optimizeAllNonImageStreams(pdfDoc: PDFDocument): Promise<number> {
   if (typeof CompressionStream === 'undefined') return 0;
   let count = 0;
 
   for (const [ref, obj] of pdfDoc.context.enumerateIndirectObjects()) {
     if (!(obj instanceof PDFRawStream)) continue;
-    if (obj.dict.has(PDFName.of('Filter'))) continue;
     if (obj.dict.get(PDFName.of('Subtype')) === PDFName.of('Image')) continue;
+
+    const filter = obj.dict.get(PDFName.of('Filter'));
+    const hasFilter = Boolean(filter);
+    const isPureFlate = filter === PDFName.of('FlateDecode') && !obj.dict.has(PDFName.of('DecodeParms'));
+
+    if (hasFilter && !isPureFlate) continue;
 
     const raw = obj.contents;
     if (!raw || raw.length < 128) continue;
 
     try {
+      let plain = raw;
+      if (isPureFlate) {
+        if (typeof DecompressionStream === 'undefined') continue;
+        const ds = new DecompressionStream('deflate');
+        const dw = ds.writable.getWriter();
+        dw.write(raw.slice());
+        dw.close();
+        plain = new Uint8Array(await new Response(ds.readable).arrayBuffer());
+      }
+
       const cs = new CompressionStream('deflate');
       const writer = cs.writable.getWriter();
-      writer.write(raw.slice());
+      writer.write(plain.slice());
       writer.close();
       const buf = await new Response(cs.readable).arrayBuffer();
       const compressed = new Uint8Array(buf);
 
-      if (compressed.length + 12 < raw.length) {
+      if (compressed.length + 8 < raw.length) {
         const newDict = obj.dict.clone(pdfDoc.context);
         newDict.set(PDFName.of('Filter'), PDFName.of('FlateDecode'));
         newDict.set(PDFName.of('Length'), PDFNumber.of(compressed.length));
@@ -460,7 +502,7 @@ async function deflateUncompressedStreams(pdfDoc: PDFDocument): Promise<number> 
         count++;
       }
     } catch {
-      // skip stream if compression fails
+      // skip stream if decompression/recompression fails
     }
   }
   return count;
@@ -718,7 +760,7 @@ async function recompressEmbeddedImagesInPlace(
   stripMeta: boolean
 ): Promise<{ bytes: Uint8Array; replacedCount: number; duplicatesRemoved: number }> {
   const pdfDoc = await PDFDocument.load(baseBytes);
-  const duplicatesRemoved = deduplicateIdenticalImages(pdfDoc);
+  const duplicatesRemoved = deduplicateAllIdenticalStreams(pdfDoc);
 
   // Collect all SMask refs so we don't accidentally convert alpha masks into RGB JPEGs
   const smaskRefs = new Set<PDFRef>();
@@ -848,7 +890,7 @@ async function recompressEmbeddedImagesInPlace(
   } else {
     garbageCollectUnusedObjects(pdfDoc);
   }
-  await deflateUncompressedStreams(pdfDoc);
+  await optimizeAllNonImageStreams(pdfDoc);
   const bytes = await pdfDoc.save({ useObjectStreams: true });
   return { bytes, replacedCount, duplicatesRemoved };
 }
@@ -1002,9 +1044,10 @@ export async function compressPdfDocument(
     // TARGET FILE SIZE MODE
     onProgress?.(1, 3, 'Running lossless structural optimization...');
     const losslessDoc = await PDFDocument.load(item.bytes);
-    const lossDups = deduplicateIdenticalImages(losslessDoc);
+    const lossDups = deduplicateAllIdenticalStreams(losslessDoc);
     if (effective.removeMetadata) stripPdfMetadataInPlace(losslessDoc);
-    await deflateUncompressedStreams(losslessDoc);
+    else garbageCollectUnusedObjects(losslessDoc);
+    await optimizeAllNonImageStreams(losslessDoc);
     const losslessBytes = await losslessDoc.save({ useObjectStreams: true });
 
     let bestBytes = losslessBytes.length < item.size ? losslessBytes : item.bytes;
@@ -1016,33 +1059,35 @@ export async function compressPdfDocument(
       strategyLabel = 'Lossless Structural Compression (Text 100% Sharp)';
       note = 'Reached target size cleanly via lossless structural optimization.';
     } else if (hasSelectableText) {
-      // Protect vector text: optimize embedded images progressively to reach target
-      const attempts: { q: number; maxDim: number }[] = [
-        { q: 0.78, maxDim: 1575 },
-        { q: 0.62, maxDim: 1260 },
-        { q: 0.48, maxDim: 1008 },
-        { q: 0.34, maxDim: 756 },
-        { q: 0.24, maxDim: 560 },
-        { q: 0.18, maxDim: 420 },
-      ];
+      // Protect vector text: optimize embedded images progressively only if embedded images exist
+      if (item.embeddedImageCount > 0) {
+        const attempts: { q: number; maxDim: number }[] = [
+          { q: 0.78, maxDim: 1575 },
+          { q: 0.62, maxDim: 1260 },
+          { q: 0.48, maxDim: 1008 },
+          { q: 0.34, maxDim: 756 },
+          { q: 0.24, maxDim: 560 },
+          { q: 0.18, maxDim: 420 },
+        ];
 
-      for (let idx = 0; idx < attempts.length; idx++) {
-        onProgress?.(2, 3, `Optimizing embedded images (pass ${idx + 1}/${attempts.length})...`);
-        const a = attempts[idx];
-        const res = await recompressEmbeddedImagesInPlace(
-          item.bytes,
-          a.q,
-          a.maxDim,
-          effective.grayscale,
-          effective.removeMetadata
-        );
-        if (res.bytes.length < bestBytes.length) {
-          bestBytes = res.bytes;
-          imagesOptimized = res.replacedCount;
-          duplicatesRemoved = res.duplicatesRemoved;
+        for (let idx = 0; idx < attempts.length; idx++) {
+          onProgress?.(2, 3, `Optimizing embedded images (pass ${idx + 1}/${attempts.length})...`);
+          const a = attempts[idx];
+          const res = await recompressEmbeddedImagesInPlace(
+            item.bytes,
+            a.q,
+            a.maxDim,
+            effective.grayscale,
+            effective.removeMetadata
+          );
+          if (res.bytes.length < bestBytes.length) {
+            bestBytes = res.bytes;
+            imagesOptimized = res.replacedCount;
+            duplicatesRemoved = res.duplicatesRemoved;
+          }
+          if (bestBytes.length <= targetBytes) break;
+          await yieldToBrowser();
         }
-        if (bestBytes.length <= targetBytes) break;
-        await yieldToBrowser();
       }
 
       outBytes = bestBytes;
