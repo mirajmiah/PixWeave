@@ -80,10 +80,10 @@ export function DocumentScannerPage({ onNotify }: ScannerPageProps) {
   const cropBoxRef = useRef<HTMLDivElement | null>(null);
   const [draggingCorner, setDraggingCorner] = useState<number | null>(null);
 
-  // PDF Export Settings
-  const [pdfPageSize, setPdfPageSize] = useState<'A4' | 'A3' | 'Letter' | 'Legal'>('A4');
-  const [pdfOrientation, setPdfOrientation] = useState<'portrait' | 'landscape'>('portrait');
-  const [pdfMarginMm, setPdfMarginMm] = useState<number>(8);
+  // PDF Export Settings (default Fit to Image + Auto orientation + 0mm margin so there are zero white gaps)
+  const [pdfPageSize, setPdfPageSize] = useState<'fit' | 'A4' | 'A3' | 'Letter' | 'Legal'>('fit');
+  const [pdfOrientation, setPdfOrientation] = useState<'auto' | 'portrait' | 'landscape'>('auto');
+  const [pdfMarginMm, setPdfMarginMm] = useState<number>(0);
 
   const [isProcessing, setIsProcessing] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
@@ -949,6 +949,7 @@ export function DocumentScannerPage({ onNotify }: ScannerPageProps) {
                       onChange={(e) => setPdfPageSize(e.target.value as typeof pdfPageSize)}
                       className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs outline-none focus:border-indigo-500"
                     >
+                      <option value="fit">Fit to Image (No Gap)</option>
                       <option value="A4">A4</option>
                       <option value="A3">A3</option>
                       <option value="Letter">Letter</option>
@@ -964,6 +965,7 @@ export function DocumentScannerPage({ onNotify }: ScannerPageProps) {
                       onChange={(e) => setPdfOrientation(e.target.value as typeof pdfOrientation)}
                       className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs outline-none focus:border-indigo-500"
                     >
+                      <option value="auto">Auto (Match Image)</option>
                       <option value="portrait">Portrait</option>
                       <option value="landscape">Landscape</option>
                     </select>

@@ -459,25 +459,44 @@ export async function renderScannedPage(
 export async function exportScannedPagesToPdf(
   renderedBlobs: { blob: Blob; width: number; height: number }[],
   settings: {
-    pageSize: 'A4' | 'A3' | 'Letter' | 'Legal';
-    orientation: 'portrait' | 'landscape';
+    pageSize: 'fit' | 'A4' | 'A3' | 'Letter' | 'Legal';
+    orientation: 'auto' | 'portrait' | 'landscape';
     marginMm: number;
   }
 ): Promise<{ blob: Blob; pageCount: number }> {
   const pdfDoc = await PDFDocument.create();
-  const dim = PAGE_SIZE_DIMENSIONS_MM[settings.pageSize];
-  const shortPt = Math.min(dim.width, dim.height) * MM_TO_PT;
-  const longPt = Math.max(dim.width, dim.height) * MM_TO_PT;
-  const pageW = settings.orientation === 'landscape' ? longPt : shortPt;
-  const pageH = settings.orientation === 'landscape' ? shortPt : longPt;
   const marginPt = Math.max(0, settings.marginMm) * MM_TO_PT;
 
   for (let i = 0; i < renderedBlobs.length; i++) {
     const item = renderedBlobs[i];
     const bytes = new Uint8Array(await item.blob.arrayBuffer());
     const img = await pdfDoc.embedJpg(bytes);
-    const page = pdfDoc.addPage([pageW, pageH]);
 
+    let pageW: number;
+    let pageH: number;
+    if (settings.pageSize === 'fit') {
+      // Match exact image aspect ratio so there are zero white letterbox bars!
+      const pxToPt = 72 / 96;
+      pageW = Math.max(36, item.width * pxToPt) + marginPt * 2;
+      pageH = Math.max(36, item.height * pxToPt) + marginPt * 2;
+      if (settings.orientation === 'landscape' && pageH > pageW) {
+        [pageW, pageH] = [pageH, pageW];
+      } else if (settings.orientation === 'portrait' && pageW > pageH) {
+        [pageW, pageH] = [pageH, pageW];
+      }
+    } else {
+      const dim = PAGE_SIZE_DIMENSIONS_MM[settings.pageSize];
+      const shortPt = Math.min(dim.width, dim.height) * MM_TO_PT;
+      const longPt = Math.max(dim.width, dim.height) * MM_TO_PT;
+      const isLandscape =
+        settings.orientation === 'auto'
+          ? item.width > item.height
+          : settings.orientation === 'landscape';
+      pageW = isLandscape ? longPt : shortPt;
+      pageH = isLandscape ? shortPt : longPt;
+    }
+
+    const page = pdfDoc.addPage([pageW, pageH]);
     const boxW = Math.max(10, pageW - marginPt * 2);
     const boxH = Math.max(10, pageH - marginPt * 2);
     const scale = Math.min(boxW / item.width, boxH / item.height);
