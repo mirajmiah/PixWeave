@@ -165,15 +165,37 @@ async function runGhostscriptPdfwrite(
  * Safely compacts a Ghostscript page content stream outside literal (...) strings,
  * hex <...> strings, <<...>> dicts, and % comments:
  * - Strips redundant marked-content tags (/Span ... BDC, BMC, EMC) when removeMetadata is true
- * - Rounds TJ kerning offsets (1/1000 em) to nearest integer (<0.001px diff, restores clean kerning)
- * - Rounds other 3+ decimal floats to 2dp while preserving Tc/Tw/Tz/Tf/w/d/color operators verbatim
+ * - Optionally merges adjacent literal strings inside [...]TJ arrays separated only by
+ *   imperceptible sub-pixel micro-kerning (|k| <= mergeKerningLimit in 1/1000 em units;
+ *   never merges real word spaces which are typically 200-350 units)
+ * - Rounds remaining TJ kerning offsets to nearest integer and coordinate floats to 2dp
+ *   while preserving Tc/Tw/Tz/Tf/w/d/color operators verbatim
  * Skips any stream containing inline images (BI ... ID ... EI).
  */
-function compactContentStream(rawBuf: Buffer, stripMarkedContent: boolean): Buffer {
+function compactContentStream(
+  rawBuf: Buffer,
+  stripMarkedContent: boolean,
+  mergeKerningLimit = 0
+): Buffer {
   const raw = rawBuf.toString('latin1');
   if (/\bBI\s/.test(raw) && /\sID\s/.test(raw) && /\sEI\b/.test(raw)) {
     return rawBuf;
   }
+
+  const readLit = (pos: number): { text: string; end: number } => {
+    let j = pos + 1;
+    let depth = 1;
+    while (j < raw.length && depth > 0) {
+      if (raw[j] === '\\') {
+        j += 2;
+        continue;
+      }
+      if (raw[j] === '(') depth++;
+      else if (raw[j] === ')') depth--;
+      j++;
+    }
+    return { text: raw.slice(pos, j), end: j };
+  };
 
   let out = '';
   let i = 0;
@@ -188,20 +210,75 @@ function compactContentStream(rawBuf: Buffer, stripMarkedContent: boolean): Buff
       out += '\n';
       continue;
     }
-    if (ch === '(') {
+    if (ch === '[' && mergeKerningLimit > 0) {
       let j = i + 1;
-      let depth = 1;
-      while (j < raw.length && depth > 0) {
-        if (raw[j] === '\\') {
-          j += 2;
+      const items: ({ kind: 'str'; val: string } | { kind: 'num'; val: number })[] = [];
+      let valid = true;
+      while (j < raw.length) {
+        while (j < raw.length && /\s/.test(raw[j])) j++;
+        if (raw[j] === ']') {
+          j++;
+          break;
+        }
+        if (raw[j] === '(') {
+          const lit = readLit(j);
+          items.push({ kind: 'str', val: lit.text.slice(1, -1) });
+          j = lit.end;
+        } else if (raw[j] === '<') {
+          valid = false;
+          break;
+        } else {
+          const m = raw.slice(j).match(/^-?\d+(?:\.\d+)?/);
+          if (!m) {
+            valid = false;
+            break;
+          }
+          items.push({ kind: 'num', val: Number(m[0]) });
+          j += m[0].length;
+        }
+      }
+      const tjMatch = valid ? raw.slice(j).match(/^\s*TJ\b/) : null;
+      if (valid && tjMatch) {
+        const merged: ({ kind: 'str'; val: string } | { kind: 'num'; val: number })[] = [];
+        for (let k = 0; k < items.length; k++) {
+          const cur = items[k];
+          if (cur.kind === 'num') {
+            const rn = Math.round(cur.val);
+            if (
+              Math.abs(rn) <= mergeKerningLimit &&
+              merged.length > 0 &&
+              k + 1 < items.length &&
+              items[k + 1].kind === 'str'
+            ) {
+              continue;
+            }
+            if (rn !== 0) merged.push({ kind: 'num', val: rn });
+          } else {
+            const prev = merged[merged.length - 1];
+            if (prev && prev.kind === 'str') {
+              prev.val += cur.val;
+            } else {
+              merged.push({ kind: 'str', val: cur.val });
+            }
+          }
+        }
+        if (merged.length === 1 && merged[0].kind === 'str') {
+          out += `(${merged[0].val})Tj`;
+          i = j + tjMatch[0].length;
           continue;
         }
-        if (raw[j] === '(') depth++;
-        else if (raw[j] === ')') depth--;
-        j++;
+        out +=
+          '[' +
+          merged.map((m) => (m.kind === 'str' ? `(${m.val})` : String(m.val))).join('') +
+          ']';
+        i = j;
+        continue;
       }
-      out += raw.slice(i, j);
-      i = j;
+    }
+    if (ch === '(') {
+      const lit = readLit(i);
+      out += lit.text;
+      i = lit.end;
       continue;
     }
     if (ch === '<') {
@@ -229,9 +306,16 @@ function compactContentStream(rawBuf: Buffer, stripMarkedContent: boolean): Buff
     const np = raw.indexOf('(', i);
     const nh = raw.indexOf('<', i);
     const nc = raw.indexOf('%', i);
+    const nb = mergeKerningLimit > 0 ? raw.indexOf('[', i) : -1;
     if (np !== -1 && np < next) next = np;
     if (nh !== -1 && nh < next) next = nh;
     if (nc !== -1 && nc < next) next = nc;
+    if (nb !== -1 && nb < next) next = nb;
+    if (next === i) {
+      out += ch;
+      i++;
+      continue;
+    }
 
     let seg = raw.slice(i, next);
     if (stripMarkedContent) {
@@ -275,7 +359,8 @@ async function postCompactGhostscriptPdf(
   gsBytes: Uint8Array,
   expectedPages: number,
   removeMetadata: boolean,
-  compactStreams: boolean
+  compactStreams: boolean,
+  mergeKerningLimit = 0
 ): Promise<Uint8Array> {
   try {
     const doc = await PDFDocument.load(gsBytes);
@@ -322,7 +407,7 @@ async function postCompactGhostscriptPdf(
         const inf = inflateSync(Buffer.from(obj.contents));
         const processed =
           compactStreams && pageContentRefs.has(ref)
-            ? compactContentStream(inf, removeMetadata)
+            ? compactContentStream(inf, removeMetadata, mergeKerningLimit)
             : inf;
         const comp = deflateSync(processed, { level: 9, memLevel: 9 });
         if (comp.length < obj.contents.length) {
@@ -457,7 +542,8 @@ export default async function handler(req: IncomingMessage, res: VercelResponse)
     const tryCandidate = async (
       opts: GsRunOptions,
       label: string,
-      compactStreams = true
+      compactStreams = true,
+      mergeKerningLimit = 0
     ): Promise<Uint8Array | null> => {
       try {
         const gsRaw = await runGhostscriptPdfwrite(gs, inputBytes, opts);
@@ -465,7 +551,8 @@ export default async function handler(req: IncomingMessage, res: VercelResponse)
           gsRaw,
           origPageCount,
           opts.removeMetadata,
-          compactStreams
+          compactStreams,
+          mergeKerningLimit
         );
         const checkDoc = await PDFDocument.load(candidate);
         if (checkDoc.getPageCount() !== origPageCount) {
@@ -482,30 +569,51 @@ export default async function handler(req: IncomingMessage, res: VercelResponse)
     };
 
     if (mode === 'custom' && targetBytes > 0) {
-      // Progressive Ghostscript passes: highest quality first until target is met cleanly
-      const passes: { opts: GsRunOptions; label: string }[] = [
+      // Progressive Ghostscript + TJ micro-kerning passes: highest quality first until target is met cleanly
+      const passes: { opts: GsRunOptions; label: string; mergeLimit: number }[] = [
         {
           opts: { preset: 'prepress', dpi: null, downsample: true, grayscale, removeMetadata },
           label: '/prepress',
+          mergeLimit: 0,
         },
         {
           opts: { preset: 'ebook', dpi: null, downsample: true, grayscale, removeMetadata },
           label: '/ebook',
+          mergeLimit: 12,
         },
         {
           opts: { preset: 'screen', dpi: null, downsample: true, grayscale, removeMetadata },
           label: '/screen',
+          mergeLimit: 12,
+        },
+        {
+          opts: {
+            preset: 'screen',
+            dpi: downsample ? 72 : null,
+            jpegQ: 35,
+            downsample,
+            grayscale,
+            removeMetadata,
+          },
+          label: '/screen (Ultra Sharp)',
+          mergeLimit: 25,
+        },
+        {
+          opts: {
+            preset: 'screen',
+            dpi: downsample ? 72 : null,
+            jpegQ: 30,
+            downsample,
+            grayscale,
+            removeMetadata,
+          },
+          label: '/screen (Max Sharp)',
+          mergeLimit: 40,
         },
       ];
-      if (downsample) {
-        passes.push({
-          opts: { preset: 'screen', dpi: 72, jpegQ: 35, downsample: true, grayscale, removeMetadata },
-          label: '/screen (72 DPI)',
-        });
-      }
 
       for (const pass of passes) {
-        const cand = await tryCandidate(pass.opts, pass.label);
+        const cand = await tryCandidate(pass.opts, pass.label, true, pass.mergeLimit);
         if (cand && cand.byteLength <= targetBytes) {
           bestBytes = cand;
           bestLabel = pass.label;
@@ -520,27 +628,36 @@ export default async function handler(req: IncomingMessage, res: VercelResponse)
     } else if (mode === 'less' || mode === 'prepress') {
       await tryCandidate(
         { preset: 'prepress', dpi: null, downsample: false, grayscale: false, removeMetadata },
-        '/prepress'
+        '/prepress',
+        true,
+        0
       );
     } else if (mode === 'recommended') {
       await tryCandidate(
         { preset: 'ebook', dpi: null, downsample: true, grayscale: false, removeMetadata },
-        '/ebook'
+        '/ebook',
+        true,
+        12
       );
     } else if (mode === 'high') {
       await tryCandidate(
         { preset: 'ebook', dpi: 110, jpegQ: 60, downsample: true, grayscale: false, removeMetadata },
-        '/ebook (110 DPI)'
+        '/ebook (110 DPI)',
+        true,
+        15
       );
     } else if (mode === 'extreme') {
       await tryCandidate(
         { preset: 'screen', dpi: 72, jpegQ: 45, downsample: true, grayscale: false, removeMetadata },
-        '/screen (72 DPI)'
+        '/screen (72 DPI)',
+        true,
+        25
       );
     } else {
       // Custom quality/DPI mode without target size
       const preset: GsRunOptions['preset'] =
         quality >= 85 ? 'prepress' : quality >= 55 ? 'ebook' : 'screen';
+      const mergeLimit = quality >= 85 ? 0 : quality >= 55 ? 12 : 25;
       await tryCandidate(
         {
           preset,
@@ -550,7 +667,9 @@ export default async function handler(req: IncomingMessage, res: VercelResponse)
           grayscale,
           removeMetadata,
         },
-        `/${preset}${parsedDpi && downsample ? ` (${parsedDpi} DPI)` : ''}`
+        `/${preset}${parsedDpi && downsample ? ` (${parsedDpi} DPI)` : ''}`,
+        true,
+        mergeLimit
       );
     }
 
