@@ -21,6 +21,7 @@ import {
   Sliders,
   Check,
   X,
+  Pencil,
 } from 'lucide-react';
 import { ImageRotation, UploadedImage } from '../types/image';
 import { validateAndLoadImages } from '../utils/imageUtils';
@@ -63,6 +64,7 @@ export function ImageCropperPage({ onNotify }: ImageCropperPageProps) {
   const [lockAspect, setLockAspect] = useState(true);
 
   const [isLoadingFiles, setIsLoadingFiles] = useState(false);
+  const [isEditing, setIsEditing] = useState(false);
   const [isApplying, setIsApplying] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [progress, setProgress] = useState({ current: 0, total: 0 });
@@ -202,7 +204,10 @@ export function ImageCropperPage({ onNotify }: ImageCropperPageProps) {
       delete next[targetId];
       return next;
     });
-    if (activeId === targetId) setActiveId(rep.id);
+    if (activeId === targetId) {
+      setActiveId(rep.id);
+      setIsEditing(false);
+    }
     onNotify('success', 'Image replaced', rep.name);
   };
 
@@ -240,6 +245,7 @@ export function ImageCropperPage({ onNotify }: ImageCropperPageProps) {
     originalBackupsRef.current = {};
     ownedBlobUrlsRef.current.clear();
     setAppliedIds({});
+    setIsEditing(false);
     setImages([]);
     setActiveId(null);
     setStatesById({});
@@ -259,6 +265,7 @@ export function ImageCropperPage({ onNotify }: ImageCropperPageProps) {
       setOutHeight('');
       return;
     }
+    setIsEditing(true);
     const nextCrop = computeAspectCrop(rotDims.width, rotDims.height, preset.ratio);
     updateState({ crop: nextCrop }, true);
     if (preset.outputW && preset.outputH) {
@@ -276,6 +283,7 @@ export function ImageCropperPage({ onNotify }: ImageCropperPageProps) {
     const rh = Number(customRatioH);
     if (!rw || !rh || rw <= 0 || rh <= 0) return;
     setActivePresetId('custom');
+    setIsEditing(true);
     const nextCrop = computeAspectCrop(rotDims.width, rotDims.height, rw / rh);
     updateState({ crop: nextCrop }, true);
   };
@@ -323,7 +331,7 @@ export function ImageCropperPage({ onNotify }: ImageCropperPageProps) {
       Boolean(outHeight);
 
     if (!hasChanges) {
-      onNotify('info', 'No crop changes to apply', 'Adjust the crop frame or angle first.');
+      setIsEditing(false);
       return;
     }
 
@@ -367,6 +375,7 @@ export function ImageCropperPage({ onNotify }: ImageCropperPageProps) {
       setZoom(1);
       setOutWidth('');
       setOutHeight('');
+      setIsEditing(false);
 
       onNotify(
         'success',
@@ -380,6 +389,21 @@ export function ImageCropperPage({ onNotify }: ImageCropperPageProps) {
     } finally {
       setIsApplying(false);
     }
+  };
+
+  const handleCancelEdit = () => {
+    if (!activeImage) {
+      setIsEditing(false);
+      return;
+    }
+    const id = activeImage.id;
+    setStatesById((prev) => ({ ...prev, [id]: { ...DEFAULT_CROP_STATE } }));
+    setHistoryById((prev) => ({ ...prev, [id]: [] }));
+    setActivePresetId('free');
+    setZoom(1);
+    setOutWidth('');
+    setOutHeight('');
+    setIsEditing(false);
   };
 
   const handleResetActive = () => {
@@ -408,6 +432,7 @@ export function ImageCropperPage({ onNotify }: ImageCropperPageProps) {
     setZoom(1);
     setOutWidth('');
     setOutHeight('');
+    setIsEditing(false);
   };
 
   const handleDownloadCurrent = async () => {
@@ -489,7 +514,7 @@ export function ImageCropperPage({ onNotify }: ImageCropperPageProps) {
   const canUndo = activeImage ? (historyById[activeImage.id]?.length ?? 0) > 0 : false;
 
   return (
-    <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 sm:py-10 lg:px-8">
+    <div className="mx-auto max-w-7xl px-4 py-8 pb-24 sm:px-6 sm:py-10 lg:px-8 lg:pb-10">
       <input
         ref={replaceInputRef}
         type="file"
@@ -577,14 +602,15 @@ export function ImageCropperPage({ onNotify }: ImageCropperPageProps) {
                 <div className="flex flex-wrap items-center gap-1">
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
+                      setIsEditing(true);
                       updateState(
                         {
                           rotation: ((((activeState.rotation - 90) % 360) + 360) % 360) as ImageRotation,
                         },
                         true
-                      )
-                    }
+                      );
+                    }}
                     className="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50"
                     title="Rotate 90° left"
                   >
@@ -592,9 +618,10 @@ export function ImageCropperPage({ onNotify }: ImageCropperPageProps) {
                   </button>
                   <button
                     type="button"
-                    onClick={() =>
-                      updateState({ rotation: ((activeState.rotation + 90) % 360) as ImageRotation }, true)
-                    }
+                    onClick={() => {
+                      setIsEditing(true);
+                      updateState({ rotation: ((activeState.rotation + 90) % 360) as ImageRotation }, true);
+                    }}
                     className="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50"
                     title="Rotate 90° right"
                   >
@@ -602,7 +629,10 @@ export function ImageCropperPage({ onNotify }: ImageCropperPageProps) {
                   </button>
                   <button
                     type="button"
-                    onClick={() => updateState({ flipH: !activeState.flipH }, true)}
+                    onClick={() => {
+                      setIsEditing(true);
+                      updateState({ flipH: !activeState.flipH }, true);
+                    }}
                     className={`rounded-lg border p-1.5 ${
                       activeState.flipH
                         ? 'border-indigo-500 bg-indigo-50 text-indigo-700'
@@ -614,7 +644,10 @@ export function ImageCropperPage({ onNotify }: ImageCropperPageProps) {
                   </button>
                   <button
                     type="button"
-                    onClick={() => updateState({ flipV: !activeState.flipV }, true)}
+                    onClick={() => {
+                      setIsEditing(true);
+                      updateState({ flipV: !activeState.flipV }, true);
+                    }}
                     className={`rounded-lg border p-1.5 ${
                       activeState.flipV
                         ? 'border-indigo-500 bg-indigo-50 text-indigo-700'
@@ -671,56 +704,79 @@ export function ImageCropperPage({ onNotify }: ImageCropperPageProps) {
                       transform: `rotate(${activeState.rotation + (activeState.straightenAngle || 0)}deg) scale(${activeState.flipH ? -1 : 1}, ${activeState.flipV ? -1 : 1})`,
                     }}
                   />
-                  <InteractiveCropBox
-                    crop={activeState.crop}
-                    onChange={(nextCrop) => updateState({ crop: nextCrop })}
-                  />
+                  {isEditing && (
+                    <InteractiveCropBox
+                      crop={activeState.crop}
+                      onChange={(nextCrop) => updateState({ crop: nextCrop })}
+                    />
+                  )}
                 </div>
 
-                {/* Fine-angle Straighten / Tilt Dial */}
-                <StraightenRuler
-                  angle={activeState.straightenAngle || 0}
-                  onChange={(nextAngle) => updateState({ straightenAngle: nextAngle })}
-                />
+                {isEditing ? (
+                  <>
+                    {/* Fine-angle Straighten / Tilt Dial */}
+                    <StraightenRuler
+                      angle={activeState.straightenAngle || 0}
+                      onChange={(nextAngle) => updateState({ straightenAngle: nextAngle })}
+                    />
 
-                {/* Instant Framing Action Row (Reset left • Dimensions center • Apply Crop right — NO auto-download) */}
-                <div className="flex w-full max-w-md items-center justify-between gap-3 pt-1">
-                  <button
-                    type="button"
-                    onClick={handleResetActive}
-                    disabled={isApplying}
-                    title={appliedIds[activeImage.id] ? 'Restore original image' : 'Reset crop & angle'}
-                    aria-label={appliedIds[activeImage.id] ? 'Restore original image' : 'Reset crop & angle'}
-                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white/10 text-slate-200 ring-1 ring-white/15 transition hover:bg-white/20 hover:text-white active:scale-95 disabled:opacity-50"
-                  >
-                    <X className="h-5 w-5" />
-                  </button>
+                    {/* Framing Action Row: Cancel (×) • Dimensions • Apply (✓) */}
+                    <div className="flex w-full max-w-md items-center justify-between gap-3 pt-1">
+                      <button
+                        type="button"
+                        onClick={handleCancelEdit}
+                        disabled={isApplying}
+                        title="Cancel edit"
+                        aria-label="Cancel edit"
+                        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white/10 text-slate-200 ring-1 ring-white/15 transition hover:bg-white/20 hover:text-white active:scale-95 disabled:opacity-50"
+                      >
+                        <X className="h-5 w-5" />
+                      </button>
 
-                  <div className="text-center leading-tight">
-                    <span className="block text-[11px] font-semibold tracking-wide text-slate-300 uppercase">
-                      {appliedIds[activeImage.id] ? 'Crop Applied' : 'Framing'}
-                    </span>
-                    <span className="font-mono text-xs font-bold text-white">
-                      {cropW} × {cropH} px
+                      <div className="text-center leading-tight">
+                        <span className="block text-[11px] font-semibold tracking-wide text-slate-300 uppercase">
+                          Framing
+                        </span>
+                        <span className="font-mono text-xs font-bold text-white">
+                          {cropW} × {cropH} px
+                        </span>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={handleApplyCrop}
+                        disabled={isApplying || isExporting}
+                        title="Apply crop (keeps image open until you click Crop & Download)"
+                        aria-label="Apply crop"
+                        className="flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-full bg-indigo-500 px-4 text-xs font-bold text-white shadow-lg shadow-indigo-500/35 ring-1 ring-indigo-300/40 transition hover:bg-indigo-400 active:scale-95 disabled:opacity-60"
+                      >
+                        {isApplying ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <Check className="h-4.5 w-4.5 stroke-[2.5]" />
+                        )}
+                        <span className="hidden sm:inline">Apply</span>
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <div className="flex flex-col items-center gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setIsEditing(true)}
+                      title="Edit / Crop image"
+                      aria-label="Edit or crop image"
+                      className="flex h-14 w-14 items-center justify-center rounded-full bg-rose-200 text-slate-900 shadow-lg shadow-black/40 ring-1 ring-white/20 transition hover:scale-105 hover:bg-rose-100 active:scale-95"
+                    >
+                      <Pencil className="h-5.5 w-5.5 stroke-[2]" />
+                    </button>
+                    <span className="text-[11px] font-medium text-slate-300">
+                      {appliedIds[activeImage.id]
+                        ? `Cropped • ${activeImage.width}×${activeImage.height} px — tap to edit again`
+                        : 'Tap to crop or straighten'}
                     </span>
                   </div>
-
-                  <button
-                    type="button"
-                    onClick={handleApplyCrop}
-                    disabled={isApplying || isExporting}
-                    title="Apply crop (keeps image open until you click Crop & Download)"
-                    aria-label="Apply crop"
-                    className="flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-full bg-indigo-500 px-4 text-xs font-bold text-white shadow-lg shadow-indigo-500/35 ring-1 ring-indigo-300/40 transition hover:bg-indigo-400 active:scale-95 disabled:opacity-60"
-                  >
-                    {isApplying ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Check className="h-4.5 w-4.5 stroke-[2.5]" />
-                    )}
-                    <span className="hidden sm:inline">Apply</span>
-                  </button>
-                </div>
+                )}
               </div>
 
               {/* Action bar below crop stage */}
@@ -813,6 +869,7 @@ export function ImageCropperPage({ onNotify }: ImageCropperPageProps) {
                         onClick={() => {
                           setActiveId(img.id);
                           setFilenameBase(`${stripExtension(img.name)}-cropped`);
+                          setIsEditing(false);
                         }}
                         className="block w-full"
                       >
