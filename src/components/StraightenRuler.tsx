@@ -42,9 +42,10 @@ export function StraightenRuler({
     startRef.current = null;
   };
 
-  // Show ticks across visible range centered on the current angle
+  // Show even-spaced ticks including exact 0° and ±10° major marks centered on the needle
   const ticks: number[] = [];
-  for (let t = min; t <= max; t += 2) {
+  const start = Math.ceil(min / 2) * 2;
+  for (let t = start; t <= max; t += 2) {
     ticks.push(t);
   }
 

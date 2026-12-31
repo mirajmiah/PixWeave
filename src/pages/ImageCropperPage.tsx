@@ -19,6 +19,8 @@ import {
   Lock,
   Unlock,
   Sliders,
+  Check,
+  X,
 } from 'lucide-react';
 import { ImageRotation, UploadedImage } from '../types/image';
 import { validateAndLoadImages } from '../utils/imageUtils';
@@ -513,7 +515,7 @@ export function ImageCropperPage({ onNotify }: ImageCropperPageProps) {
                     src={activeImage.previewUrl}
                     alt={activeImage.name}
                     draggable={false}
-                    className="block max-h-[55vh] w-auto max-w-full"
+                    className="block max-h-[48vh] w-auto max-w-full lg:max-h-[55vh]"
                     style={{
                       filter: cssFilter,
                       transform: `rotate(${activeState.rotation + (activeState.straightenAngle || 0)}deg) scale(${activeState.flipH ? -1 : 1}, ${activeState.flipV ? -1 : 1})`,
@@ -530,6 +532,50 @@ export function ImageCropperPage({ onNotify }: ImageCropperPageProps) {
                   angle={activeState.straightenAngle || 0}
                   onChange={(nextAngle) => updateState({ straightenAngle: nextAngle })}
                 />
+
+                {/* Instant Framing Action Row (Reset left • Dimensions center • Crop & Download right) */}
+                <div className="flex w-full max-w-md items-center justify-between gap-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      updateState({ ...DEFAULT_CROP_STATE }, true);
+                      setActivePresetId('free');
+                      setZoom(1);
+                      setOutWidth('');
+                      setOutHeight('');
+                    }}
+                    title="Reset crop & straighten angle"
+                    aria-label="Reset crop & straighten angle"
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white/10 text-slate-200 ring-1 ring-white/15 transition hover:bg-white/20 hover:text-white active:scale-95"
+                  >
+                    <X className="h-5 w-5" />
+                  </button>
+
+                  <div className="text-center leading-tight">
+                    <span className="block text-[11px] font-semibold tracking-wide text-slate-300 uppercase">
+                      Framing
+                    </span>
+                    <span className="font-mono text-xs font-bold text-white">
+                      {cropW} × {cropH} px
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleDownloadCurrent}
+                    disabled={isExporting}
+                    title="Crop & Download"
+                    aria-label="Crop & Download"
+                    className="flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-full bg-indigo-500 px-4 text-xs font-bold text-white shadow-lg shadow-indigo-500/35 ring-1 ring-indigo-300/40 transition hover:bg-indigo-400 active:scale-95 disabled:opacity-60"
+                  >
+                    {isExporting ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Check className="h-4.5 w-4.5 stroke-[2.5]" />
+                    )}
+                    <span className="hidden sm:inline">Save</span>
+                  </button>
+                </div>
               </div>
 
               {/* Action bar below crop stage */}
@@ -538,7 +584,7 @@ export function ImageCropperPage({ onNotify }: ImageCropperPageProps) {
                   Drag handles to resize crop &bull; Drag inside box to move &bull; Zoom:{' '}
                   {Math.round(zoom * 100)}%
                 </span>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => {
@@ -561,6 +607,19 @@ export function ImageCropperPage({ onNotify }: ImageCropperPageProps) {
                       Apply to All ({images.length})
                     </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={handleDownloadCurrent}
+                    disabled={isExporting}
+                    className="hidden items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:opacity-60 lg:inline-flex"
+                  >
+                    {isExporting ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Download className="h-3.5 w-3.5" />
+                    )}
+                    Crop &amp; Download
+                  </button>
                 </div>
               </div>
             </div>
@@ -878,6 +937,48 @@ export function ImageCropperPage({ onNotify }: ImageCropperPageProps) {
               </div>
             </div>
           </aside>
+
+          {/* Sticky mobile action bar so Crop & Download is always 1 tap away */}
+          <div className="sticky bottom-3 z-30 col-span-1 lg:hidden">
+            <div className="flex items-center justify-between gap-2 rounded-2xl border border-slate-200/90 bg-white/95 p-2.5 shadow-xl shadow-slate-900/15 backdrop-blur-md">
+              <div className="min-w-0 pl-1 leading-tight">
+                <span className="block truncate text-[10px] font-semibold text-slate-500 uppercase">
+                  {extLabel} &bull; {outputFormat === 'image/png' ? 'Lossless' : `${quality}%`}
+                </span>
+                <span className="font-mono text-xs font-bold text-slate-900">
+                  {cropW}×{cropH} px
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    updateState({ ...DEFAULT_CROP_STATE }, true);
+                    setActivePresetId('free');
+                    setZoom(1);
+                    setOutWidth('');
+                    setOutHeight('');
+                  }}
+                  className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Reset
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadCurrent}
+                  disabled={isExporting}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:opacity-60"
+                >
+                  {isExporting ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Download className="h-3.5 w-3.5" />
+                  )}
+                  Crop &amp; Download
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </div>
