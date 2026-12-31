@@ -91,6 +91,7 @@ export function DocumentScannerPage({ onNotify }: ScannerPageProps) {
   const [previewPdf, setPreviewPdf] = useState<{ blob: Blob; filename: string; pageCount: number } | null>(null);
   const replaceInputRef = useRef<HTMLInputElement | null>(null);
   const replaceTargetIdRef = useRef<string | null>(null);
+  const canvasStageRef = useRef<HTMLDivElement | null>(null);
   const pagesRef = useRef<ScannedPageItem[]>([]);
   pagesRef.current = pages;
 
@@ -305,6 +306,11 @@ export function DocumentScannerPage({ onNotify }: ScannerPageProps) {
         );
       }
       setEditMode('result');
+      if (window.innerWidth < 1024) {
+        setTimeout(() => {
+          canvasStageRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 80);
+      }
       if (snapshot.length > 1) {
         onNotify(
           'success',
@@ -365,12 +371,12 @@ export function DocumentScannerPage({ onNotify }: ScannerPageProps) {
       )
   );
 
-  // Drag corner pointer handling
+  // Drag corner pointer handling (edge-safe 0..1 + always reads latest corners on release)
   const handleCornerPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (draggingCorner === null || !cropBoxRef.current || !activePage) return;
     const rect = cropBoxRef.current.getBoundingClientRect();
-    const x = Math.min(0.99, Math.max(0.01, (e.clientX - rect.left) / rect.width));
-    const y = Math.min(0.99, Math.max(0.01, (e.clientY - rect.top) / rect.height));
+    const x = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    const y = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
     const nextCorners = [...activePage.corners] as DocumentCorners;
     nextCorners[draggingCorner] = { x, y };
     setPages((prev) =>
@@ -380,9 +386,21 @@ export function DocumentScannerPage({ onNotify }: ScannerPageProps) {
 
   const handleCornerPointerUp = () => {
     if (draggingCorner !== null && activePage) {
+      const latest = pagesRef.current.find((p) => p.id === activePage.id) ?? activePage;
       setDraggingCorner(null);
-      rerenderPage(activePage);
+      rerenderPage(latest);
     }
+  };
+
+  const handleClearAll = () => {
+    pagesRef.current.forEach((p) => {
+      URL.revokeObjectURL(p.rawUrl);
+      if (p.previewUrl) URL.revokeObjectURL(p.previewUrl);
+    });
+    setPages([]);
+    setActiveId(null);
+    setEditMode('crop');
+    setPreviewPdf(null);
   };
 
   const handleReplaceFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -552,12 +570,12 @@ export function DocumentScannerPage({ onNotify }: ScannerPageProps) {
           {pages.length > 0 && (
             <button
               type="button"
-              onClick={handleExportPdf}
-              disabled={isExporting}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:opacity-60"
+              onClick={handleClearAll}
+              disabled={isProcessing || isExporting}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-700 transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50"
             >
-              <Eye className="h-4 w-4" />
-              Preview &amp; Export PDF ({pages.length})
+              <Trash2 className="h-4 w-4" />
+              Clear All
             </button>
           )}
         </div>
@@ -637,7 +655,10 @@ export function DocumentScannerPage({ onNotify }: ScannerPageProps) {
           {/* Left: Interactive Crop / Preview + Multi-page strip */}
           <div className="space-y-4 lg:col-span-8">
             {activePage && (
-              <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+              <div
+                ref={canvasStageRef}
+                className="scroll-mt-20 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"
+              >
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-2.5 text-xs">
                   <div className="inline-flex rounded-lg bg-slate-100 p-0.5">
                     <button
@@ -763,25 +784,11 @@ export function DocumentScannerPage({ onNotify }: ScannerPageProps) {
                 </div>
 
                 {editMode === 'crop' && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50 px-4 py-2.5 text-xs">
-                    <span className="text-slate-500">
-                      Drag the 4 blue dots onto the corners of your document.
+                  <div className="flex items-center justify-between border-t border-slate-100 bg-slate-50/80 px-4 py-2.5 text-xs text-slate-500">
+                    <span>
+                      Drag the 4 blue dots onto your document corners, then pick a filter and click{' '}
+                      <strong className="text-slate-700">Apply &amp; View Scan</strong>.
                     </span>
-                    <button
-                      type="button"
-                      onClick={handleApplyAndViewScan}
-                      disabled={isProcessing || isApplyingAll}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
-                    >
-                      {isApplyingAll ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Sparkles className="h-3.5 w-3.5" />
-                      )}
-                      {isApplyingAll
-                        ? `Applying (${pages.length})...`
-                        : 'Apply & View Scan'}
-                    </button>
                   </div>
                 )}
               </div>
@@ -1001,6 +1008,36 @@ export function DocumentScannerPage({ onNotify }: ScannerPageProps) {
                         className="w-full cursor-pointer"
                       />
                     </div>
+                  </div>
+
+                  {/* Single clean Apply button right beside the controls it applies */}
+                  <div className="space-y-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={handleApplyAndViewScan}
+                      disabled={isProcessing || isApplyingAll}
+                      className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-600 disabled:opacity-60"
+                    >
+                      {isApplyingAll ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          Applying ({pages.length})...
+                        </>
+                      ) : (
+                        <>
+                          <Sparkles className="h-3.5 w-3.5" />
+                          {pages.length > 1
+                            ? `Apply & View Scan (${pages.length} Pages)`
+                            : 'Apply & View Scan'}
+                        </>
+                      )}
+                    </button>
+                    {pages.length > 1 && (
+                      <p className="text-center text-[10px] leading-snug text-slate-500">
+                        Applies filter{isFullImageSelected ? ' + Full Image' : ''} to all pages — edit
+                        any page individually after.
+                      </p>
+                    )}
                   </div>
                 </div>
               )}
