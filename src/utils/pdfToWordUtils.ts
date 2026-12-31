@@ -18,7 +18,7 @@ import {
   WidthType,
 } from 'docx';
 import * as pdfjsLib from 'pdfjs-dist';
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import { sanitizeFilename, stripExtension, yieldToBrowser } from './format';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
