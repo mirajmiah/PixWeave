@@ -16,9 +16,9 @@ interface InteractiveCropBoxProps {
 }
 
 /**
- * Interactive visual crop overlay with dimmed outer mask, dashed border,
- * rule-of-thirds grid lines, center crosshair, and 8 draggable white circular handles.
- * Coordinates are percentages (top, right, bottom, left insets 0..100).
+ * Modern framing-style crop overlay featuring a dark outer scrim,
+ * crisp white L-shaped corner brackets, generous touch edge hit-targets,
+ * and rule-of-thirds guide lines.
  */
 export function InteractiveCropBox({
   crop,
@@ -92,9 +92,7 @@ export function InteractiveCropBox({
   const boxTop = crop.top;
   const boxWidth = Math.max(minSizePct, 100 - crop.left - crop.right);
   const boxHeight = Math.max(minSizePct, 100 - crop.top - crop.bottom);
-
-  const handleClass =
-    'absolute z-20 h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-slate-400/70 bg-white shadow-md transition-transform hover:scale-115 active:scale-110 touch-none';
+  const isDragging = activeHandle !== null;
 
   return (
     <div
@@ -104,17 +102,17 @@ export function InteractiveCropBox({
       onPointerCancel={endDrag}
       className="pointer-events-auto absolute inset-0 select-none touch-none"
     >
-      {/* Dimmed outer mask (4 dark bands around the crop rectangle) */}
+      {/* Dimmed outer mask (4 dark bands outside the active crop frame) */}
       <div
-        className="pointer-events-none absolute top-0 left-0 right-0 bg-slate-950/55"
+        className="pointer-events-none absolute top-0 right-0 left-0 bg-black/65 transition-colors"
         style={{ height: `${boxTop}%` }}
       />
       <div
-        className="pointer-events-none absolute bottom-0 left-0 right-0 bg-slate-950/55"
+        className="pointer-events-none absolute right-0 bottom-0 left-0 bg-black/65 transition-colors"
         style={{ height: `${crop.bottom}%` }}
       />
       <div
-        className="pointer-events-none absolute left-0 bg-slate-950/55"
+        className="pointer-events-none absolute left-0 bg-black/65 transition-colors"
         style={{
           top: `${boxTop}%`,
           height: `${boxHeight}%`,
@@ -122,7 +120,7 @@ export function InteractiveCropBox({
         }}
       />
       <div
-        className="pointer-events-none absolute right-0 bg-slate-950/55"
+        className="pointer-events-none absolute right-0 bg-black/65 transition-colors"
         style={{
           top: `${boxTop}%`,
           height: `${boxHeight}%`,
@@ -130,10 +128,10 @@ export function InteractiveCropBox({
         }}
       />
 
-      {/* Active Crop Frame */}
+      {/* Active Framing Box */}
       <div
         onPointerDown={(e) => startDrag('move', e)}
-        className="absolute z-10 cursor-move border border-dashed border-white shadow-[0_0_0_1px_rgba(0,0,0,0.25)]"
+        className="absolute z-10 cursor-move border border-white/85 shadow-[0_0_0_1px_rgba(0,0,0,0.35)]"
         style={{
           left: `${boxLeft}%`,
           top: `${boxTop}%`,
@@ -141,70 +139,88 @@ export function InteractiveCropBox({
           height: `${boxHeight}%`,
         }}
       >
-        {/* Rule-of-thirds grid lines */}
-        <div className="pointer-events-none absolute inset-y-0 left-1/3 w-px bg-white/75" />
-        <div className="pointer-events-none absolute inset-y-0 left-2/3 w-px bg-white/75" />
-        <div className="pointer-events-none absolute inset-x-0 top-1/3 h-px bg-white/75" />
-        <div className="pointer-events-none absolute inset-x-0 top-2/3 h-px bg-white/75" />
+        {/* Rule-of-thirds grid lines (subtle at rest, crisp while dragging) */}
+        <div
+          className={`pointer-events-none absolute inset-y-0 left-1/3 w-px transition-opacity ${
+            isDragging ? 'bg-white/75' : 'bg-white/30'
+          }`}
+        />
+        <div
+          className={`pointer-events-none absolute inset-y-0 left-2/3 w-px transition-opacity ${
+            isDragging ? 'bg-white/75' : 'bg-white/30'
+          }`}
+        />
+        <div
+          className={`pointer-events-none absolute inset-x-0 top-1/3 h-px transition-opacity ${
+            isDragging ? 'bg-white/75' : 'bg-white/30'
+          }`}
+        />
+        <div
+          className={`pointer-events-none absolute inset-x-0 top-2/3 h-px transition-opacity ${
+            isDragging ? 'bg-white/75' : 'bg-white/30'
+          }`}
+        />
 
-        {/* Subtle center crosshair */}
-        <div className="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2">
-          <div className="h-3 w-px bg-white/90" />
-          <div className="absolute top-1/2 left-1/2 h-px w-3 -translate-x-1/2 -translate-y-1/2 bg-white/90" />
+        {/* 4 Thick White L-Shaped Corner Brackets (with generous touch hit area) */}
+        <div
+          onPointerDown={(e) => startDrag('nw', e)}
+          className="absolute -top-[3px] -left-[3px] z-30 h-9 w-9 cursor-nwse-resize touch-none"
+          title="Drag top-left corner"
+        >
+          <span className="pointer-events-none block h-5 w-5 rounded-tl-[2px] border-t-[3.5px] border-l-[3.5px] border-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]" />
+        </div>
+        <div
+          onPointerDown={(e) => startDrag('ne', e)}
+          className="absolute -top-[3px] -right-[3px] z-30 flex h-9 w-9 cursor-nesw-resize justify-end touch-none"
+          title="Drag top-right corner"
+        >
+          <span className="pointer-events-none block h-5 w-5 rounded-tr-[2px] border-t-[3.5px] border-r-[3.5px] border-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]" />
+        </div>
+        <div
+          onPointerDown={(e) => startDrag('sw', e)}
+          className="absolute -bottom-[3px] -left-[3px] z-30 flex h-9 w-9 cursor-nesw-resize items-end touch-none"
+          title="Drag bottom-left corner"
+        >
+          <span className="pointer-events-none block h-5 w-5 rounded-bl-[2px] border-b-[3.5px] border-l-[3.5px] border-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]" />
+        </div>
+        <div
+          onPointerDown={(e) => startDrag('se', e)}
+          className="absolute -right-[3px] -bottom-[3px] z-30 flex h-9 w-9 cursor-nwse-resize items-end justify-end touch-none"
+          title="Drag bottom-right corner"
+        >
+          <span className="pointer-events-none block h-5 w-5 rounded-br-[2px] border-r-[3.5px] border-b-[3.5px] border-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]" />
+        </div>
+
+        {/* 4 Edge Drag Zones with slim white midpoint bars */}
+        <div
+          onPointerDown={(e) => startDrag('n', e)}
+          className="absolute -top-2.5 right-9 left-9 z-20 flex h-5 cursor-ns-resize items-center justify-center touch-none"
+          title="Drag top edge"
+        >
+          <span className="pointer-events-none h-[3px] w-7 rounded-full bg-white/95 drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)]" />
+        </div>
+        <div
+          onPointerDown={(e) => startDrag('s', e)}
+          className="absolute right-9 -bottom-2.5 left-9 z-20 flex h-5 cursor-ns-resize items-center justify-center touch-none"
+          title="Drag bottom edge"
+        >
+          <span className="pointer-events-none h-[3px] w-7 rounded-full bg-white/95 drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)]" />
+        </div>
+        <div
+          onPointerDown={(e) => startDrag('w', e)}
+          className="absolute top-9 bottom-9 -left-2.5 z-20 flex w-5 cursor-ew-resize items-center justify-center touch-none"
+          title="Drag left edge"
+        >
+          <span className="pointer-events-none h-7 w-[3px] rounded-full bg-white/95 drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)]" />
+        </div>
+        <div
+          onPointerDown={(e) => startDrag('e', e)}
+          className="absolute top-9 -right-2.5 bottom-9 z-20 flex w-5 cursor-ew-resize items-center justify-center touch-none"
+          title="Drag right edge"
+        >
+          <span className="pointer-events-none h-7 w-[3px] rounded-full bg-white/95 drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)]" />
         </div>
       </div>
-
-      {/* 4 Corner Handles */}
-      <div
-        onPointerDown={(e) => startDrag('nw', e)}
-        className={`${handleClass} cursor-nwse-resize`}
-        style={{ left: `${boxLeft}%`, top: `${boxTop}%` }}
-        title="Drag top-left corner"
-      />
-      <div
-        onPointerDown={(e) => startDrag('ne', e)}
-        className={`${handleClass} cursor-nesw-resize`}
-        style={{ left: `${boxLeft + boxWidth}%`, top: `${boxTop}%` }}
-        title="Drag top-right corner"
-      />
-      <div
-        onPointerDown={(e) => startDrag('sw', e)}
-        className={`${handleClass} cursor-nesw-resize`}
-        style={{ left: `${boxLeft}%`, top: `${boxTop + boxHeight}%` }}
-        title="Drag bottom-left corner"
-      />
-      <div
-        onPointerDown={(e) => startDrag('se', e)}
-        className={`${handleClass} cursor-nwse-resize`}
-        style={{ left: `${boxLeft + boxWidth}%`, top: `${boxTop + boxHeight}%` }}
-        title="Drag bottom-right corner"
-      />
-
-      {/* 4 Edge Midpoint Handles */}
-      <div
-        onPointerDown={(e) => startDrag('n', e)}
-        className={`${handleClass} cursor-ns-resize`}
-        style={{ left: `${boxLeft + boxWidth / 2}%`, top: `${boxTop}%` }}
-        title="Drag top edge"
-      />
-      <div
-        onPointerDown={(e) => startDrag('s', e)}
-        className={`${handleClass} cursor-ns-resize`}
-        style={{ left: `${boxLeft + boxWidth / 2}%`, top: `${boxTop + boxHeight}%` }}
-        title="Drag bottom edge"
-      />
-      <div
-        onPointerDown={(e) => startDrag('w', e)}
-        className={`${handleClass} cursor-ew-resize`}
-        style={{ left: `${boxLeft}%`, top: `${boxTop + boxHeight / 2}%` }}
-        title="Drag left edge"
-      />
-      <div
-        onPointerDown={(e) => startDrag('e', e)}
-        className={`${handleClass} cursor-ew-resize`}
-        style={{ left: `${boxLeft + boxWidth}%`, top: `${boxTop + boxHeight / 2}%` }}
-        title="Drag right edge"
-      />
     </div>
   );
 }

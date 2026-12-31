@@ -35,6 +35,7 @@ import {
 } from '../utils/cropperUtils';
 import { Dropzone } from '../components/Dropzone';
 import { InteractiveCropBox } from '../components/InteractiveCropBox';
+import { StraightenRuler } from '../components/StraightenRuler';
 
 interface ImageCropperPageProps {
   onNotify: (type: 'success' | 'error' | 'info' | 'warning', title: string, description?: string) => void;
@@ -500,7 +501,7 @@ export function ImageCropperPage({ onNotify }: ImageCropperPageProps) {
               </div>
 
               {/* Crop Stage */}
-              <div className="flex min-h-[400px] items-center justify-center overflow-auto bg-slate-900/95 p-6">
+              <div className="flex min-h-[400px] flex-col items-center justify-center gap-4 overflow-auto bg-slate-950 p-6">
                 <div
                   className="bg-checkerboard relative inline-block overflow-hidden rounded shadow-2xl"
                   style={{
@@ -515,7 +516,7 @@ export function ImageCropperPage({ onNotify }: ImageCropperPageProps) {
                     className="block max-h-[55vh] w-auto max-w-full"
                     style={{
                       filter: cssFilter,
-                      transform: `rotate(${activeState.rotation}deg) scale(${activeState.flipH ? -1 : 1}, ${activeState.flipV ? -1 : 1})`,
+                      transform: `rotate(${activeState.rotation + (activeState.straightenAngle || 0)}deg) scale(${activeState.flipH ? -1 : 1}, ${activeState.flipV ? -1 : 1})`,
                     }}
                   />
                   <InteractiveCropBox
@@ -523,6 +524,12 @@ export function ImageCropperPage({ onNotify }: ImageCropperPageProps) {
                     onChange={(nextCrop) => updateState({ crop: nextCrop })}
                   />
                 </div>
+
+                {/* Fine-angle Straighten / Tilt Dial */}
+                <StraightenRuler
+                  angle={activeState.straightenAngle || 0}
+                  onChange={(nextAngle) => updateState({ straightenAngle: nextAngle })}
+                />
               </div>
 
               {/* Action bar below crop stage */}

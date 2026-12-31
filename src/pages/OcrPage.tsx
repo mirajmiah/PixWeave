@@ -33,6 +33,7 @@ import {
 } from '../utils/ocrUtils';
 import { Dropzone } from '../components/Dropzone';
 import { InteractiveCropBox } from '../components/InteractiveCropBox';
+import { StraightenRuler } from '../components/StraightenRuler';
 
 interface OcrPageProps {
   onNotify: (type: 'success' | 'error' | 'info' | 'warning', title: string, description?: string) => void;
@@ -365,8 +366,12 @@ export function OcrPage({ onNotify }: OcrPageProps) {
                   </div>
                 </div>
 
-                {/* Live filtered preview + interactive drag crop box */}
-                <div className="flex min-h-[260px] items-center justify-center bg-slate-100 p-4">
+                {/* Live filtered preview + framing drag crop box */}
+                <div
+                  className={`flex min-h-[260px] flex-col items-center justify-center gap-3 p-4 transition-colors ${
+                    showCrop ? 'bg-slate-950' : 'bg-slate-100'
+                  }`}
+                >
                   <div className="relative inline-block overflow-hidden rounded-lg bg-white shadow">
                     <img
                       src={activeImage.previewUrl}
@@ -374,7 +379,7 @@ export function OcrPage({ onNotify }: OcrPageProps) {
                       draggable={false}
                       className="block max-h-[42vh] w-auto object-contain transition-transform"
                       style={{
-                        transform: `rotate(${activeEdit.rotation}deg)`,
+                        transform: `rotate(${activeEdit.rotation + (activeEdit.straightenAngle || 0)}deg)`,
                         filter: cssFilter,
                         clipPath: showCrop
                           ? undefined
@@ -400,6 +405,12 @@ export function OcrPage({ onNotify }: OcrPageProps) {
                       />
                     )}
                   </div>
+                  {showCrop && (
+                    <StraightenRuler
+                      angle={activeEdit.straightenAngle || 0}
+                      onChange={(nextAngle) => updateActiveEdit({ straightenAngle: nextAngle })}
+                    />
+                  )}
                 </div>
 
                 {/* Pre-OCR Editing Controls */}
@@ -447,6 +458,7 @@ export function OcrPage({ onNotify }: OcrPageProps) {
                               cropBottom: 0,
                               cropLeft: 0,
                               cropRight: 0,
+                              straightenAngle: 0,
                             });
                             setShowCrop(false);
                           }}

@@ -36,6 +36,7 @@ export const ASPECT_PRESETS: AspectPreset[] = [
 export interface ImageCropState {
   crop: CropInsets;
   rotation: ImageRotation;
+  straightenAngle: number; // -45..45 fine tilt degrees
   flipH: boolean;
   flipV: boolean;
   brightness: number; // 50..150
@@ -47,6 +48,7 @@ export interface ImageCropState {
 export const DEFAULT_CROP_STATE: ImageCropState = {
   crop: { top: 0, right: 0, bottom: 0, left: 0 },
   rotation: 0,
+  straightenAngle: 0,
   flipH: false,
   flipV: false,
   brightness: 100,
@@ -144,7 +146,7 @@ export async function renderCroppedImage(
 
   sctx.save();
   sctx.translate(rotDims.width / 2, rotDims.height / 2);
-  sctx.rotate((state.rotation * Math.PI) / 180);
+  sctx.rotate(((state.rotation + (state.straightenAngle || 0)) * Math.PI) / 180);
   sctx.scale(state.flipH ? -1 : 1, state.flipV ? -1 : 1);
   sctx.drawImage(img, -srcW / 2, -srcH / 2);
   sctx.restore();

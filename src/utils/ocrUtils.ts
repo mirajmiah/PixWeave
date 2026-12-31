@@ -44,6 +44,7 @@ export type OcrLayoutMode = 'auto' | 'table';
 
 export interface OcrEditSettings {
   rotation: ImageRotation;
+  straightenAngle: number; // -45..45 fine tilt degrees
   brightness: number; // 50 to 150 (100 = normal)
   contrast: number; // 50 to 200 (100 = normal)
   grayscale: boolean;
@@ -58,6 +59,7 @@ export interface OcrEditSettings {
 
 export const DEFAULT_OCR_EDIT: OcrEditSettings = {
   rotation: 0,
+  straightenAngle: 0,
   brightness: 100,
   contrast: 120,
   grayscale: true,
@@ -548,7 +550,7 @@ async function prepareEnhancedCanvas(
   rctx.fillRect(0, 0, rotW, rotH);
   rctx.save();
   rctx.translate(rotW / 2, rotH / 2);
-  rctx.rotate((edit.rotation * Math.PI) / 180);
+  rctx.rotate(((edit.rotation + (edit.straightenAngle || 0)) * Math.PI) / 180);
   rctx.drawImage(img, -srcW / 2, -srcH / 2);
   rctx.restore();
 
