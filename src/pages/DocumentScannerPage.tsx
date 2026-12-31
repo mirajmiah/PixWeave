@@ -86,6 +86,7 @@ export function DocumentScannerPage({ onNotify }: ScannerPageProps) {
   const [pdfMarginMm, setPdfMarginMm] = useState<number>(0);
 
   const [isProcessing, setIsProcessing] = useState(false);
+  const [isApplyingAll, setIsApplyingAll] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [previewPdf, setPreviewPdf] = useState<{ blob: Blob; filename: string; pageCount: number } | null>(null);
   const replaceInputRef = useRef<HTMLInputElement | null>(null);
@@ -258,6 +259,59 @@ export function DocumentScannerPage({ onNotify }: ScannerPageProps) {
     },
     []
   );
+
+  const handleApplyFilterToAll = async () => {
+    if (!activePage || pagesRef.current.length <= 1) return;
+    const targetFilter = activePage.filter;
+    const targetAdjustments = { ...activePage.adjustments };
+    const filterLabel =
+      SCAN_FILTER_OPTIONS.find((f) => f.id === targetFilter)?.label ?? targetFilter;
+
+    setIsApplyingAll(true);
+    setIsProcessing(true);
+    try {
+      const snapshot = pagesRef.current;
+      // Update filter & adjustments on every page while preserving each page's corners & rotation
+      for (const page of snapshot) {
+        const res = await renderScannedPage(
+          page.rawUrl,
+          page.corners,
+          page.rotation,
+          targetFilter,
+          targetAdjustments
+        );
+        setPages((prev) =>
+          prev.map((p) => {
+            if (p.id !== page.id) return p;
+            if (p.previewUrl) URL.revokeObjectURL(p.previewUrl);
+            return {
+              ...p,
+              filter: targetFilter,
+              adjustments: { ...targetAdjustments },
+              previewUrl: res.url,
+              renderedBlob: res.blob,
+              renderedWidth: res.width,
+              renderedHeight: res.height,
+            };
+          })
+        );
+      }
+      onNotify(
+        'success',
+        `Applied "${filterLabel}" to all ${snapshot.length} pages`,
+        'You can still select any page and change its color individually.'
+      );
+    } catch (err) {
+      onNotify(
+        'error',
+        'Could not apply filter to all pages',
+        err instanceof Error ? err.message : undefined
+      );
+    } finally {
+      setIsApplyingAll(false);
+      setIsProcessing(false);
+    }
+  };
 
   const updateActivePage = (patch: Partial<ScannedPageItem>, rerender = true) => {
     if (!activePage) return;
@@ -698,21 +752,38 @@ export function DocumentScannerPage({ onNotify }: ScannerPageProps) {
                 </div>
 
                 {editMode === 'crop' && (
-                  <div className="flex items-center justify-between border-t border-slate-100 bg-slate-50 px-4 py-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50 px-4 py-2.5 text-xs">
                     <span className="text-slate-500">
                       Drag the 4 blue dots onto the corners of your document.
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        rerenderPage(activePage);
-                        setEditMode('result');
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold text-white hover:bg-indigo-700"
-                    >
-                      <Sparkles className="h-3.5 w-3.5" />
-                      Apply &amp; View Scan
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {pages.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={handleApplyFilterToAll}
+                          disabled={isProcessing || isApplyingAll}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
+                        >
+                          {isApplyingAll ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                          )}
+                          Apply Color to All ({pages.length})
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          rerenderPage(activePage);
+                          setEditMode('result');
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold text-white hover:bg-indigo-700"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        Apply &amp; View Scan
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -933,6 +1004,27 @@ export function DocumentScannerPage({ onNotify }: ScannerPageProps) {
                       />
                     </div>
                   </div>
+
+                  {pages.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={handleApplyFilterToAll}
+                      disabled={isProcessing || isApplyingAll}
+                      className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-indigo-300 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50"
+                    >
+                      {isApplyingAll ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          Applying to all {pages.length} pages...
+                        </>
+                      ) : (
+                        <>
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          Apply Color &amp; Filter to All ({pages.length} Pages)
+                        </>
+                      )}
+                    </button>
+                  )}
                 </div>
               )}
 
