@@ -971,28 +971,35 @@ export function PdfCompressorPage({ onNotify }: PdfCompressorPageProps) {
                       type="range"
                       min={10}
                       max={100}
+                      disabled={Boolean(activeSettings.targetFileSize)}
                       value={activeSettings.imageQuality}
                       onChange={(e) =>
                         updateActiveSettings((p) => ({ ...p, imageQuality: Number(e.target.value) }))
                       }
-                      className="w-full cursor-pointer accent-emerald-600"
+                      className="w-full cursor-pointer accent-emerald-600 disabled:cursor-not-allowed"
                     />
                   </div>
 
                   {/* DPI Resolution */}
-                  <div>
+                  <div className={activeSettings.targetFileSize ? 'opacity-65' : ''}>
                     <label htmlFor="comp-dpi" className="mb-1 block text-xs font-semibold text-slate-700">
                       Image Resolution (DPI)
+                      {activeSettings.targetFileSize ? (
+                        <span className="ml-1.5 text-[10px] font-bold text-emerald-700">
+                          (Auto for Target)
+                        </span>
+                      ) : null}
                     </label>
                     <select
                       id="comp-dpi"
+                      disabled={Boolean(activeSettings.targetFileSize)}
                       value={activeSettings.dpi}
                       onChange={(e) => {
                         const raw = e.target.value;
                         const val = raw === 'original' ? 'original' : (Number(raw) as CustomDpiOption);
                         updateActiveSettings((p) => ({ ...p, dpi: val }));
                       }}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 disabled:cursor-not-allowed"
                     >
                       {DPI_OPTIONS.map((opt) => (
                         <option key={String(opt.value)} value={opt.value}>

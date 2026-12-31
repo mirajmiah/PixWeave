@@ -112,6 +112,83 @@ function detectFontObjects(pdfDoc: PDFDocument): boolean {
   return false;
 }
 
+/**
+ * Unwraps a stream's `/Filter` whether stored as a bare `PDFName` or a 1-element `PDFArray`
+ * (e.g. `[/FlateDecode]` or `[/DCTDecode]`).
+ */
+function getSingleStreamFilter(dict: PDFDict, pdfDoc: PDFDocument): PDFName | null {
+  const raw = dict.get(PDFName.of('Filter'));
+  const resolved = raw instanceof PDFRef ? pdfDoc.context.lookup(raw) : raw;
+  if (resolved instanceof PDFName) return resolved;
+  if (resolved instanceof PDFArray && resolved.size() === 1) {
+    const first = resolved.get(0);
+    const firstResolved = first instanceof PDFRef ? pdfDoc.context.lookup(first) : first;
+    if (firstResolved instanceof PDFName) return firstResolved;
+  }
+  return null;
+}
+
+/**
+ * Computes the actual byte breakdown of the PDF (fonts, images, content streams, other)
+ * so compression notes explain transparently why a text/font-heavy PDF stops where it does.
+ */
+function analyzePdfByteBreakdown(pdfDoc: PDFDocument): {
+  fontBytes: number;
+  imageBytes: number;
+  contentBytes: number;
+  otherBytes: number;
+} {
+  let fontBytes = 0;
+  let imageBytes = 0;
+  let contentBytes = 0;
+  let otherBytes = 0;
+
+  const fontStreamRefs = new Set<PDFRef>();
+  const contentRefs = new Set<PDFRef>();
+
+  for (const [, obj] of pdfDoc.context.enumerateIndirectObjects()) {
+    if (obj instanceof PDFDict && obj.get(PDFName.of('Type')) === PDFName.of('FontDescriptor')) {
+      for (const k of ['FontFile', 'FontFile2', 'FontFile3']) {
+        const r = obj.get(PDFName.of(k));
+        if (r instanceof PDFRef) fontStreamRefs.add(r);
+      }
+    }
+  }
+  for (const page of pdfDoc.getPages()) {
+    const c = page.node.get(PDFName.of('Contents'));
+    if (c instanceof PDFRef) {
+      contentRefs.add(c);
+      const resolved = pdfDoc.context.lookup(c);
+      if (resolved instanceof PDFArray) {
+        for (let i = 0; i < resolved.size(); i++) {
+          const item = resolved.get(i);
+          if (item instanceof PDFRef) contentRefs.add(item);
+        }
+      }
+    } else if (c instanceof PDFArray) {
+      for (let i = 0; i < c.size(); i++) {
+        const item = c.get(i);
+        if (item instanceof PDFRef) contentRefs.add(item);
+      }
+    }
+  }
+
+  for (const [ref, obj] of pdfDoc.context.enumerateIndirectObjects()) {
+    if (!(obj instanceof PDFRawStream)) continue;
+    const len = obj.contents.length;
+    if (obj.dict.get(PDFName.of('Subtype')) === PDFName.of('Image')) imageBytes += len;
+    else if (fontStreamRefs.has(ref) || obj.dict.has(PDFName.of('Length1'))) fontBytes += len;
+    else if (contentRefs.has(ref)) contentBytes += len;
+    else otherBytes += len;
+  }
+
+  return { fontBytes, imageBytes, contentBytes, otherBytes };
+}
+
+function formatKbShort(bytes: number): string {
+  return `${Math.round(bytes / 1024)} KB`;
+}
+
 function countEmbeddedImages(pdfDoc: PDFDocument): number {
   let count = 0;
   for (const [, obj] of pdfDoc.context.enumerateIndirectObjects()) {
@@ -342,6 +419,20 @@ function stripPdfMetadataInPlace(pdfDoc: PDFDocument): void {
     }
   }
 
+  // Strip deprecated PDF/A-only informational entries inside FontDescriptors
+  // (never affects glyph rendering or text selection/copy-paste)
+  for (const [, obj] of pdfDoc.context.enumerateIndirectObjects()) {
+    if (obj instanceof PDFDict && obj.get(PDFName.of('Type')) === PDFName.of('FontDescriptor')) {
+      for (const k of ['CIDSet', 'CharSet']) {
+        const ref = obj.get(PDFName.of(k));
+        if (ref instanceof PDFRef) {
+          pdfDoc.context.delete(ref);
+        }
+        obj.delete(PDFName.of(k));
+      }
+    }
+  }
+
   garbageCollectUnusedObjects(pdfDoc);
 }
 
@@ -467,9 +558,11 @@ async function optimizeAllNonImageStreams(pdfDoc: PDFDocument): Promise<number> 
     if (!(obj instanceof PDFRawStream)) continue;
     if (obj.dict.get(PDFName.of('Subtype')) === PDFName.of('Image')) continue;
 
-    const filter = obj.dict.get(PDFName.of('Filter'));
-    const hasFilter = Boolean(filter);
-    const isPureFlate = filter === PDFName.of('FlateDecode') && !obj.dict.has(PDFName.of('DecodeParms'));
+    const rawFilter = obj.dict.get(PDFName.of('Filter'));
+    const singleFilter = getSingleStreamFilter(obj.dict, pdfDoc);
+    const hasFilter = Boolean(rawFilter);
+    const isPureFlate =
+      singleFilter === PDFName.of('FlateDecode') && !obj.dict.has(PDFName.of('DecodeParms'));
 
     if (hasFilter && !isPureFlate) continue;
 
@@ -696,9 +789,10 @@ async function downsampleSMaskStreamIfNeeded(
   const smaskObj = pdfDoc.context.lookup(smaskRef);
   if (!(smaskObj instanceof PDFRawStream)) return;
   const sDict = smaskObj.dict;
-  const sFilter = sDict.get(PDFName.of('Filter'));
+  const sFilter = getSingleStreamFilter(sDict, pdfDoc);
+  const rawSFilter = sDict.get(PDFName.of('Filter'));
   const isFlate = sFilter === PDFName.of('FlateDecode');
-  const isUncompressed = !sFilter;
+  const isUncompressed = !rawSFilter;
   if (!isFlate && !isUncompressed) return;
 
   const sCanvas = await decodeRawOrFlateImageToCanvas(sDict, smaskObj.contents, pdfDoc, isFlate);
@@ -783,11 +877,15 @@ async function recompressEmbeddedImagesInPlace(
       continue;
     }
 
-    const filter = dict.get(PDFName.of('Filter'));
-    const isJpeg = filter === PDFName.of('DCTDecode');
-    const isFlate = filter === PDFName.of('FlateDecode');
-    const isUncompressed = !filter;
+    const rawFilter = dict.get(PDFName.of('Filter'));
+    const singleFilter = getSingleStreamFilter(dict, pdfDoc);
+    const isJpeg = singleFilter === PDFName.of('DCTDecode');
+    const isFlate = singleFilter === PDFName.of('FlateDecode');
+    const isUncompressed = !rawFilter;
     if (!isJpeg && !isFlate && !isUncompressed) continue;
+
+    // Skip Adobe inverted-decode CMYK JPEGs to avoid altering colors
+    if (isJpeg && dict.get(PDFName.of('ColorSpace')) === PDFName.of('DeviceCMYK')) continue;
 
     const raw = obj.contents;
     if (!raw || raw.length < 3072) continue;
@@ -891,8 +989,11 @@ async function recompressEmbeddedImagesInPlace(
     garbageCollectUnusedObjects(pdfDoc);
   }
   await optimizeAllNonImageStreams(pdfDoc);
+  // Second deduplication pass catches streams that became identical after re-deflation
+  const postDups = deduplicateAllIdenticalStreams(pdfDoc);
+  garbageCollectUnusedObjects(pdfDoc);
   const bytes = await pdfDoc.save({ useObjectStreams: true });
-  return { bytes, replacedCount, duplicatesRemoved };
+  return { bytes, replacedCount, duplicatesRemoved: duplicatesRemoved + postDups };
 }
 
 /**
@@ -1044,10 +1145,13 @@ export async function compressPdfDocument(
     // TARGET FILE SIZE MODE
     onProgress?.(1, 3, 'Running lossless structural optimization...');
     const losslessDoc = await PDFDocument.load(item.bytes);
-    const lossDups = deduplicateAllIdenticalStreams(losslessDoc);
+    let lossDups = deduplicateAllIdenticalStreams(losslessDoc);
     if (effective.removeMetadata) stripPdfMetadataInPlace(losslessDoc);
     else garbageCollectUnusedObjects(losslessDoc);
     await optimizeAllNonImageStreams(losslessDoc);
+    lossDups += deduplicateAllIdenticalStreams(losslessDoc);
+    garbageCollectUnusedObjects(losslessDoc);
+    const breakdown = analyzePdfByteBreakdown(losslessDoc);
     const losslessBytes = await losslessDoc.save({ useObjectStreams: true });
 
     let bestBytes = losslessBytes.length < item.size ? losslessBytes : item.bytes;
@@ -1102,7 +1206,12 @@ export async function compressPdfDocument(
       } else {
         // Honest reporting: do NOT rasterize text just to chase an impossible KB target
         targetStatus = 'not-reached';
-        note = `Target (${Math.round(targetBytes / 1024)} KB) could not be reached safely without blurring selectable text. Best sharp result is ${Math.round(outBytes.length / 1024)} KB.`;
+        const parts: string[] = [];
+        if (breakdown.fontBytes >= 4096) parts.push(`Fonts ${formatKbShort(breakdown.fontBytes)}`);
+        if (breakdown.imageBytes >= 4096) parts.push(`Images ${formatKbShort(breakdown.imageBytes)}`);
+        if (breakdown.contentBytes >= 4096) parts.push(`Text/Vectors ${formatKbShort(breakdown.contentBytes)}`);
+        const breakdownHint = parts.length > 0 ? ` (${parts.join(' • ')})` : '';
+        note = `Target (${Math.round(targetBytes / 1024)} KB) could not be reached safely without blurring selectable text. Best sharp result is ${Math.round(outBytes.length / 1024)} KB${breakdownHint}.`;
       }
     } else {
       // Scanned / image-only PDF: adaptive DPI + JPEG binary search
