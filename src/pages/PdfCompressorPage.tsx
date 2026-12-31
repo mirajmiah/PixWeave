@@ -99,6 +99,7 @@ export function PdfCompressorPage({ onNotify }: PdfCompressorPageProps) {
   const replaceInputRef = useRef<HTMLInputElement | null>(null);
   const addMoreInputRef = useRef<HTMLInputElement | null>(null);
   const replaceTargetIdRef = useRef<string | null>(null);
+  const resultsSectionRef = useRef<HTMLDivElement | null>(null);
   const itemsRef = useRef<PdfBatchItem[]>([]);
   itemsRef.current = items;
 
@@ -323,6 +324,11 @@ export function PdfCompressorPage({ onNotify }: PdfCompressorPageProps) {
       for (const item of itemsRef.current) {
         await compressOneItem(item.id);
       }
+      if (window.innerWidth < 1024) {
+        setTimeout(() => {
+          resultsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 120);
+      }
     } finally {
       setIsCompressingAll(false);
     }
@@ -506,7 +512,7 @@ export function PdfCompressorPage({ onNotify }: PdfCompressorPageProps) {
       ) : (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           {/* Left Column: File List, Thumbnails & Results */}
-          <div className="space-y-4 lg:col-span-7">
+          <div ref={resultsSectionRef} className="space-y-4 lg:col-span-7">
             {/* Batch summary bar if 2+ files compressed */}
             {completedItems.length >= 2 && (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 p-4">
@@ -951,13 +957,13 @@ export function PdfCompressorPage({ onNotify }: PdfCompressorPageProps) {
                   </div>
 
                   {/* Image / JPEG Quality Slider */}
-                  <div>
+                  <div className={activeSettings.targetFileSize ? 'opacity-65' : ''}>
                     <div className="mb-1 flex items-center justify-between text-xs">
                       <label htmlFor="comp-quality-slider" className="font-semibold text-slate-700">
                         JPEG / Image Quality
                       </label>
                       <span className="rounded bg-emerald-100 px-2 py-0.5 font-bold text-emerald-800">
-                        {activeSettings.imageQuality}%
+                        {activeSettings.targetFileSize ? 'Auto (Target)' : `${activeSettings.imageQuality}%`}
                       </span>
                     </div>
                     <input
@@ -1065,6 +1071,42 @@ export function PdfCompressorPage({ onNotify }: PdfCompressorPageProps) {
                   >
                     Compress Selected File Only
                   </button>
+                )}
+
+                {selectedItem?.status === 'done' && selectedItem.result && (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 lg:hidden">
+                    <p className="text-xs font-bold text-emerald-900">
+                      Result Ready: {formatBytes(selectedItem.result.originalSize)} &rarr;{' '}
+                      {formatBytes(selectedItem.result.compressedSize)} (
+                      {selectedItem.result.reductionPercent}% smaller)
+                    </p>
+                    <div className="mt-2.5 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          triggerBlobDownload(
+                            selectedItem.result!.blob,
+                            selectedItem.result!.filename
+                          )
+                        }
+                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        Download PDF
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCompareItemId(selectedItem.id);
+                          setComparePage(1);
+                        }}
+                        className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        Compare
+                      </button>
+                    </div>
+                  </div>
                 )}
               </div>
             </div>

@@ -3,10 +3,12 @@ import {
   PDFArray,
   PDFDict,
   PDFDocument,
+  PDFHexString,
   PDFName,
   PDFNumber,
   PDFRawStream,
   PDFRef,
+  PDFString,
 } from 'pdf-lib';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
@@ -244,8 +246,54 @@ export async function inspectPdfForCompression(
 }
 
 /**
- * Strips unnecessary metadata, XMP XML, PieceInfo, and embedded page thumbnails in place
- * without re-embedding pages (preserves fonts, vectors, hyperlinks, and layout).
+ * Recursively collects all indirect PDFRefs reachable from Catalog, Pages, and Info
+ * and deletes unreachable orphaned objects (StructTreeRoot tag trees, unused fonts/streams, etc.).
+ */
+function garbageCollectUnusedObjects(pdfDoc: PDFDocument): number {
+  const visited = new Set<PDFRef>();
+
+  const visit = (val: unknown) => {
+    if (val instanceof PDFRef) {
+      if (visited.has(val)) return;
+      visited.add(val);
+      const target = pdfDoc.context.lookup(val);
+      if (target) visit(target);
+      return;
+    }
+    if (val instanceof PDFDict) {
+      for (const k of val.keys()) {
+        visit(val.get(k));
+      }
+      return;
+    }
+    if (val instanceof PDFRawStream) {
+      visit(val.dict);
+      return;
+    }
+    if (val instanceof PDFArray) {
+      for (let i = 0; i < val.size(); i++) {
+        visit(val.get(i));
+      }
+    }
+  };
+
+  visit(pdfDoc.catalog);
+  if (pdfDoc.context.trailerInfo.Info) visit(pdfDoc.context.trailerInfo.Info);
+  if (pdfDoc.context.trailerInfo.Root) visit(pdfDoc.context.trailerInfo.Root);
+
+  const toDelete: PDFRef[] = [];
+  for (const [ref] of pdfDoc.context.enumerateIndirectObjects()) {
+    if (!visited.has(ref)) toDelete.push(ref);
+  }
+  for (const ref of toDelete) {
+    pdfDoc.context.delete(ref);
+  }
+  return toDelete.length;
+}
+
+/**
+ * Strips unnecessary metadata, XMP XML, PieceInfo, StructTreeRoot tags, and page thumbnails in place
+ * without re-embedding pages (preserves fonts, vectors, hyperlinks, and layout), then runs GC.
  */
 function stripPdfMetadataInPlace(pdfDoc: PDFDocument): void {
   const catalog = pdfDoc.catalog;
@@ -285,7 +333,7 @@ function stripPdfMetadataInPlace(pdfDoc: PDFDocument): void {
   }
 
   for (const page of pdfDoc.getPages()) {
-    for (const key of ['Thumb', 'PieceInfo']) {
+    for (const key of ['Thumb', 'PieceInfo', 'Metadata']) {
       const ref = page.node.get(PDFName.of(key));
       if (ref instanceof PDFRef) {
         pdfDoc.context.delete(ref);
@@ -293,6 +341,8 @@ function stripPdfMetadataInPlace(pdfDoc: PDFDocument): void {
       page.node.delete(PDFName.of(key));
     }
   }
+
+  garbageCollectUnusedObjects(pdfDoc);
 }
 
 /**
@@ -427,15 +477,16 @@ function paethPredictor(a: number, b: number, c: number): number {
 }
 
 /**
- * Decodes FlateDecode PDF raster image bytes (supporting standard and PNG Predictor >= 10)
- * into an RGBA ImageData buffer ready for HTML5 Canvas encoding.
+ * Decodes FlateDecode or uncompressed PDF raster image bytes (DeviceRGB, DeviceGray, ICCBased,
+ * or Indexed palette, with optional PNG Predictor >= 10) into an HTMLCanvasElement.
  */
-async function decodeFlateImageToCanvas(
+async function decodeRawOrFlateImageToCanvas(
   dict: PDFDict,
   raw: Uint8Array,
-  pdfDoc: PDFDocument
+  pdfDoc: PDFDocument,
+  isCompressed: boolean
 ): Promise<HTMLCanvasElement | null> {
-  if (typeof DecompressionStream === 'undefined') return null;
+  if (isCompressed && typeof DecompressionStream === 'undefined') return null;
 
   const wObj = dict.get(PDFName.of('Width'));
   const hObj = dict.get(PDFName.of('Height'));
@@ -447,26 +498,45 @@ async function decodeFlateImageToCanvas(
   const bpc = bpcObj instanceof PDFNumber ? bpcObj.asNumber() : 8;
   if (bpc !== 8 || width < 32 || height < 32 || width * height > 36_000_000) return null;
 
-  // Determine channel count from ColorSpace
   let channels = 0;
+  let paletteLut: Uint8Array | null = null;
+  let paletteChannels = 3;
+
   const csRaw = dict.get(PDFName.of('ColorSpace'));
   const cs = csRaw instanceof PDFRef ? pdfDoc.context.lookup(csRaw) : csRaw;
   if (cs === PDFName.of('DeviceRGB')) channels = 3;
   else if (cs === PDFName.of('DeviceGray')) channels = 1;
-  else if (cs instanceof PDFArray && cs.get(0) === PDFName.of('ICCBased')) {
-    const iccRef = cs.get(1);
-    const iccObj = iccRef instanceof PDFRef ? pdfDoc.context.lookup(iccRef) : iccRef;
-    if (iccObj instanceof PDFRawStream) {
-      const nVal = iccObj.dict.get(PDFName.of('N'));
-      if (nVal instanceof PDFNumber) {
-        const n = nVal.asNumber();
-        if (n === 1 || n === 3) channels = n;
+  else if (cs instanceof PDFArray) {
+    const tag = cs.get(0);
+    if (tag === PDFName.of('ICCBased')) {
+      const iccRef = cs.get(1);
+      const iccObj = iccRef instanceof PDFRef ? pdfDoc.context.lookup(iccRef) : iccRef;
+      if (iccObj instanceof PDFRawStream) {
+        const nVal = iccObj.dict.get(PDFName.of('N'));
+        if (nVal instanceof PDFNumber) {
+          const n = nVal.asNumber();
+          if (n === 1 || n === 3) channels = n;
+        }
       }
+    } else if (tag === PDFName.of('Indexed')) {
+      const baseCsRaw = cs.get(1);
+      const baseCs = baseCsRaw instanceof PDFRef ? pdfDoc.context.lookup(baseCsRaw) : baseCsRaw;
+      if (baseCs === PDFName.of('DeviceRGB')) paletteChannels = 3;
+      else if (baseCs === PDFName.of('DeviceGray')) paletteChannels = 1;
+      else return null;
+
+      const lookupRaw = cs.get(3);
+      const lookupObj = lookupRaw instanceof PDFRef ? pdfDoc.context.lookup(lookupRaw) : lookupRaw;
+      if (lookupObj instanceof PDFRawStream) {
+        paletteLut = lookupObj.contents;
+      } else if (lookupObj instanceof PDFHexString || lookupObj instanceof PDFString) {
+        paletteLut = lookupObj.asBytes();
+      }
+      if (paletteLut) channels = 1;
     }
   }
   if (channels !== 1 && channels !== 3) return null;
 
-  // Check DecodeParms Predictor
   let predictor = 1;
   const dpRaw = dict.get(PDFName.of('DecodeParms'));
   const dp = dpRaw instanceof PDFRef ? pdfDoc.context.lookup(dpRaw) : dpRaw;
@@ -474,18 +544,20 @@ async function decodeFlateImageToCanvas(
     const predObj = dp.get(PDFName.of('Predictor'));
     if (predObj instanceof PDFNumber) predictor = predObj.asNumber();
   }
-  if (predictor > 1 && predictor < 10) return null; // TIFF predictor unsupported here
+  if (predictor > 1 && predictor < 10) return null;
 
-  let inflated: Uint8Array;
-  try {
-    const ds = new DecompressionStream('deflate');
-    const writer = ds.writable.getWriter();
-    writer.write(raw.slice());
-    writer.close();
-    const buf = await new Response(ds.readable).arrayBuffer();
-    inflated = new Uint8Array(buf);
-  } catch {
-    return null;
+  let inflated = raw;
+  if (isCompressed) {
+    try {
+      const ds = new DecompressionStream('deflate');
+      const writer = ds.writable.getWriter();
+      writer.write(raw.slice());
+      writer.close();
+      const buf = await new Response(ds.readable).arrayBuffer();
+      inflated = new Uint8Array(buf);
+    } catch {
+      return null;
+    }
   }
 
   const rowBytes = width * channels;
@@ -531,7 +603,22 @@ async function decodeFlateImageToCanvas(
 
   const imgData = ctx.createImageData(width, height);
   const rgba = imgData.data;
-  if (channels === 3) {
+
+  if (paletteLut) {
+    for (let p = 0; p < width * height; p++) {
+      const idx = pixels[p];
+      const d = p * 4;
+      if (paletteChannels === 3 && idx * 3 + 2 < paletteLut.length) {
+        rgba[d] = paletteLut[idx * 3];
+        rgba[d + 1] = paletteLut[idx * 3 + 1];
+        rgba[d + 2] = paletteLut[idx * 3 + 2];
+      } else if (paletteChannels === 1 && idx < paletteLut.length) {
+        const v = paletteLut[idx];
+        rgba[d] = rgba[d + 1] = rgba[d + 2] = v;
+      }
+      rgba[d + 3] = 255;
+    }
+  } else if (channels === 3) {
     for (let p = 0, s = 0; p < width * height; p++, s += 3) {
       const d = p * 4;
       rgba[d] = pixels[s];
@@ -554,8 +641,74 @@ async function decodeFlateImageToCanvas(
 }
 
 /**
- * Recompresses embedded JPEG and opaque FlateDecode raster images in place while leaving
- * 100% of vector text, fonts, paths, tables, hyperlinks, and layout untouched and razor-sharp.
+ * Scales an attached SMask grayscale alpha channel stream proportionally when its base image
+ * is downsampled so alpha transparency stays aligned without distortion.
+ */
+async function downsampleSMaskStreamIfNeeded(
+  pdfDoc: PDFDocument,
+  smaskRef: PDFRef,
+  outW: number,
+  outH: number
+): Promise<void> {
+  if (typeof CompressionStream === 'undefined') return;
+  const smaskObj = pdfDoc.context.lookup(smaskRef);
+  if (!(smaskObj instanceof PDFRawStream)) return;
+  const sDict = smaskObj.dict;
+  const sFilter = sDict.get(PDFName.of('Filter'));
+  const isFlate = sFilter === PDFName.of('FlateDecode');
+  const isUncompressed = !sFilter;
+  if (!isFlate && !isUncompressed) return;
+
+  const sCanvas = await decodeRawOrFlateImageToCanvas(sDict, smaskObj.contents, pdfDoc, isFlate);
+  if (!sCanvas) return;
+  if (sCanvas.width === outW && sCanvas.height === outH) {
+    sCanvas.width = 0;
+    sCanvas.height = 0;
+    return;
+  }
+
+  try {
+    const rCanvas = document.createElement('canvas');
+    rCanvas.width = outW;
+    rCanvas.height = outH;
+    const rCtx = rCanvas.getContext('2d');
+    if (!rCtx) return;
+    rCtx.drawImage(sCanvas, 0, 0, outW, outH);
+    const rgba = rCtx.getImageData(0, 0, outW, outH).data;
+    const gray = new Uint8Array(outW * outH);
+    for (let i = 0; i < gray.length; i++) {
+      gray[i] = rgba[i * 4];
+    }
+    rCanvas.width = 0;
+    rCanvas.height = 0;
+
+    const cs = new CompressionStream('deflate');
+    const writer = cs.writable.getWriter();
+    writer.write(gray);
+    writer.close();
+    const compressed = new Uint8Array(await new Response(cs.readable).arrayBuffer());
+
+    const newDict = sDict.clone(pdfDoc.context);
+    newDict.set(PDFName.of('Width'), PDFNumber.of(outW));
+    newDict.set(PDFName.of('Height'), PDFNumber.of(outH));
+    newDict.set(PDFName.of('ColorSpace'), PDFName.of('DeviceGray'));
+    newDict.set(PDFName.of('BitsPerComponent'), PDFNumber.of(8));
+    newDict.set(PDFName.of('Filter'), PDFName.of('FlateDecode'));
+    newDict.set(PDFName.of('Length'), PDFNumber.of(compressed.length));
+    newDict.delete(PDFName.of('DecodeParms'));
+
+    pdfDoc.context.assign(smaskRef, PDFRawStream.of(newDict, compressed));
+  } catch {
+    // non-fatal
+  } finally {
+    sCanvas.width = 0;
+    sCanvas.height = 0;
+  }
+}
+
+/**
+ * Recompresses embedded JPEG, FlateDecode, SMask-transparent, and uncompressed raster images
+ * in place while keeping 100% of vector text, fonts, paths, tables, and links razor-sharp.
  */
 async function recompressEmbeddedImagesInPlace(
   baseBytes: Uint8Array,
@@ -566,24 +719,36 @@ async function recompressEmbeddedImagesInPlace(
 ): Promise<{ bytes: Uint8Array; replacedCount: number; duplicatesRemoved: number }> {
   const pdfDoc = await PDFDocument.load(baseBytes);
   const duplicatesRemoved = deduplicateIdenticalImages(pdfDoc);
+
+  // Collect all SMask refs so we don't accidentally convert alpha masks into RGB JPEGs
+  const smaskRefs = new Set<PDFRef>();
+  for (const [, obj] of pdfDoc.context.enumerateIndirectObjects()) {
+    if (obj instanceof PDFRawStream && obj.dict.get(PDFName.of('Subtype')) === PDFName.of('Image')) {
+      const sm = obj.dict.get(PDFName.of('SMask'));
+      if (sm instanceof PDFRef) smaskRefs.add(sm);
+    }
+  }
+
   let replacedCount = 0;
 
   for (const [ref, obj] of pdfDoc.context.enumerateIndirectObjects()) {
     if (!(obj instanceof PDFRawStream)) continue;
+    if (smaskRefs.has(ref)) continue; // handled alongside its parent RGB image
     const dict = obj.dict;
     if (dict.get(PDFName.of('Subtype')) !== PDFName.of('Image')) continue;
 
-    // Never touch masked / transparent / 1-bit stencil images
-    if (dict.has(PDFName.of('SMask')) || dict.has(PDFName.of('Mask'))) continue;
-    if (dict.get(PDFName.of('ImageMask')) === PDFName.of('true')) continue;
+    if (dict.has(PDFName.of('Mask')) || dict.get(PDFName.of('ImageMask')) === PDFName.of('true')) {
+      continue;
+    }
 
     const filter = dict.get(PDFName.of('Filter'));
     const isJpeg = filter === PDFName.of('DCTDecode');
     const isFlate = filter === PDFName.of('FlateDecode');
-    if (!isJpeg && !isFlate) continue;
+    const isUncompressed = !filter;
+    if (!isJpeg && !isFlate && !isUncompressed) continue;
 
     const raw = obj.contents;
-    if (!raw || raw.length < 3072) continue; // skip small icons/thumbnails
+    if (!raw || raw.length < 3072) continue;
 
     let srcCanvas: HTMLCanvasElement | null = null;
     try {
@@ -608,12 +773,14 @@ async function recompressEmbeddedImagesInPlace(
         sctx.fillRect(0, 0, srcCanvas.width, srcCanvas.height);
         sctx.drawImage(img, 0, 0);
       } else {
-        srcCanvas = await decodeFlateImageToCanvas(dict, raw, pdfDoc);
+        srcCanvas = await decodeRawOrFlateImageToCanvas(dict, raw, pdfDoc, isFlate);
         if (!srcCanvas) continue;
       }
 
-      let outW = srcCanvas.width;
-      let outH = srcCanvas.height;
+      const origW = srcCanvas.width;
+      const origH = srcCanvas.height;
+      let outW = origW;
+      let outH = origH;
       if (maxImageDimension > 0 && Math.max(outW, outH) > maxImageDimension) {
         const scale = maxImageDimension / Math.max(outW, outH);
         outW = Math.max(1, Math.round(outW * scale));
@@ -649,8 +816,13 @@ async function recompressEmbeddedImagesInPlace(
       if (!compressedBlob) continue;
 
       const compressedBytes = new Uint8Array(await compressedBlob.arrayBuffer());
-      // Only replace if compressed stream actually saves meaningful bytes
       if (compressedBytes.length + 128 < raw.length) {
+        // If base image was downsampled and has an SMask alpha layer, scale SMask to match!
+        const smaskRef = dict.get(PDFName.of('SMask'));
+        if (smaskRef instanceof PDFRef && (outW !== origW || outH !== origH)) {
+          await downsampleSMaskStreamIfNeeded(pdfDoc, smaskRef, outW, outH);
+        }
+
         const newDict = dict.clone(pdfDoc.context);
         newDict.set(PDFName.of('Width'), PDFNumber.of(outW));
         newDict.set(PDFName.of('Height'), PDFNumber.of(outH));
@@ -673,6 +845,8 @@ async function recompressEmbeddedImagesInPlace(
 
   if (stripMeta) {
     stripPdfMetadataInPlace(pdfDoc);
+  } else {
+    garbageCollectUnusedObjects(pdfDoc);
   }
   await deflateUncompressedStreams(pdfDoc);
   const bytes = await pdfDoc.save({ useObjectStreams: true });
@@ -843,12 +1017,13 @@ export async function compressPdfDocument(
       note = 'Reached target size cleanly via lossless structural optimization.';
     } else if (hasSelectableText) {
       // Protect vector text: optimize embedded images progressively to reach target
-      const attempts: { q: number; dpi: CustomDpiOption }[] = [
-        { q: 0.78, dpi: 150 },
-        { q: 0.62, dpi: 120 },
-        { q: 0.48, dpi: 96 },
-        { q: 0.34, dpi: 72 },
-        { q: 0.22, dpi: 72 },
+      const attempts: { q: number; maxDim: number }[] = [
+        { q: 0.78, maxDim: 1575 },
+        { q: 0.62, maxDim: 1260 },
+        { q: 0.48, maxDim: 1008 },
+        { q: 0.34, maxDim: 756 },
+        { q: 0.24, maxDim: 560 },
+        { q: 0.18, maxDim: 420 },
       ];
 
       for (let idx = 0; idx < attempts.length; idx++) {
@@ -857,7 +1032,7 @@ export async function compressPdfDocument(
         const res = await recompressEmbeddedImagesInPlace(
           item.bytes,
           a.q,
-          dpiToMaxDimension(a.dpi, true),
+          a.maxDim,
           effective.grayscale,
           effective.removeMetadata
         );
