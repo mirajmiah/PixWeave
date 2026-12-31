@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  FileText,
   RotateCw,
   RotateCcw,
   RefreshCw,
@@ -38,6 +37,7 @@ import {
 import { formatBytes, triggerBlobDownload } from '../utils/format';
 import { Dropzone } from '../components/Dropzone';
 import { PdfPagePreview } from '../components/PdfPagePreview';
+import { PdfPreviewModal } from '../components/PdfPreviewModal';
 
 interface PdfConverterPageProps {
   onNotify: (type: 'success' | 'error' | 'info' | 'warning', title: string, description?: string) => void;
@@ -173,6 +173,7 @@ export function PdfConverterPage({ onNotify }: PdfConverterPageProps) {
   const [progress, setProgress] = useState({ current: 0, total: 0, label: '' });
   const [generatedPdf, setGeneratedPdf] = useState<GeneratedPdfResult | null>(null);
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
+  const [showConvertedPdfPreview, setShowConvertedPdfPreview] = useState(false);
 
   // Drag-and-drop reorder state
   const [dragIndex, setDragIndex] = useState<number | null>(null);
@@ -202,6 +203,7 @@ export function PdfConverterPage({ onNotify }: PdfConverterPageProps) {
   // Any structural/setting change invalidates the previously generated PDF snapshot
   const invalidateGenerated = useCallback(() => {
     setGeneratedPdf(null);
+    setShowConvertedPdfPreview(false);
   }, []);
 
   const handleFilesSelected = useCallback(
@@ -319,10 +321,11 @@ export function PdfConverterPage({ onNotify }: PdfConverterPageProps) {
         setProgress({ current, total, label: name });
       });
       setGeneratedPdf(result);
+      setShowConvertedPdfPreview(true);
       onNotify(
         'success',
-        `PDF created (${result.pageCount} ${result.pageCount === 1 ? 'page' : 'pages'})`,
-        `${result.filename} • ${formatBytes(result.size)} — ready to download.`
+        `PDF ready to view (${result.pageCount} ${result.pageCount === 1 ? 'page' : 'pages'})`,
+        `${result.filename} • ${formatBytes(result.size)} — review before downloading.`
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to generate PDF.';
@@ -482,14 +485,24 @@ export function PdfConverterPage({ onNotify }: PdfConverterPageProps) {
                     </p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleDownloadPdf}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700"
-                >
-                  <Download className="h-4 w-4" />
-                  Download PDF
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowConvertedPdfPreview(true)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-4 py-2.5 text-sm font-semibold text-emerald-800 transition hover:bg-emerald-100"
+                  >
+                    <Eye className="h-4 w-4" />
+                    View PDF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadPdf}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700"
+                  >
+                    <Download className="h-4 w-4" />
+                    Download PDF
+                  </button>
+                </div>
               </div>
             )}
 
@@ -909,7 +922,7 @@ export function PdfConverterPage({ onNotify }: PdfConverterPageProps) {
               <div className="space-y-2 border-t border-slate-100 pt-4">
                 <button
                   type="button"
-                  onClick={handleGenerateAndDownload}
+                  onClick={handleGeneratePdf}
                   disabled={isGenerating || items.length === 0}
                   className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-violet-600 px-5 py-3 text-sm font-semibold text-white shadow-md shadow-violet-600/20 transition hover:bg-violet-700 disabled:opacity-60"
                 >
@@ -920,8 +933,8 @@ export function PdfConverterPage({ onNotify }: PdfConverterPageProps) {
                     </>
                   ) : (
                     <>
-                      <Download className="h-4 w-4" />
-                      Create &amp; Download PDF ({items.length}{' '}
+                      <Eye className="h-4 w-4" />
+                      Convert &amp; Preview PDF ({items.length}{' '}
                       {items.length === 1 ? 'Page' : 'Pages'})
                     </>
                   )}
@@ -929,12 +942,12 @@ export function PdfConverterPage({ onNotify }: PdfConverterPageProps) {
 
                 <button
                   type="button"
-                  onClick={handleGeneratePdf}
+                  onClick={handleGenerateAndDownload}
                   disabled={isGenerating || items.length === 0}
                   className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
                 >
-                  <FileText className="h-3.5 w-3.5" />
-                  Generate PDF Only (Verify Page Count)
+                  <Download className="h-3.5 w-3.5" />
+                  Convert &amp; Download Directly
                 </button>
               </div>
             </div>
@@ -948,6 +961,16 @@ export function PdfConverterPage({ onNotify }: PdfConverterPageProps) {
           settings={settings}
           initialIndex={previewIndex}
           onClose={() => setPreviewIndex(null)}
+        />
+      )}
+
+      {showConvertedPdfPreview && generatedPdf && (
+        <PdfPreviewModal
+          blob={generatedPdf.blob}
+          filename={generatedPdf.filename}
+          title="Converted PDF Preview"
+          onClose={() => setShowConvertedPdfPreview(false)}
+          onDownload={handleDownloadPdf}
         />
       )}
     </div>

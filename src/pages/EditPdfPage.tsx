@@ -32,6 +32,7 @@ import {
 } from 'lucide-react';
 import { createId, formatBytes, sanitizeFilename, stripExtension, triggerBlobDownload } from '../utils/format';
 import { Dropzone } from '../components/Dropzone';
+import { PdfPreviewModal } from '../components/PdfPreviewModal';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -116,6 +117,7 @@ export function EditPdfPage({ onNotify }: EditPdfPageProps) {
   const [showSigModal, setShowSigModal] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [previewPdf, setPreviewPdf] = useState<{ blob: Blob; filename: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const pageCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -661,8 +663,8 @@ export function EditPdfPage({ onNotify }: EditPdfPageProps) {
       const outBytes = await outDoc.save({ useObjectStreams: true });
       const blob = new Blob([outBytes.slice().buffer as ArrayBuffer], { type: 'application/pdf' });
       const filename = `${sanitizeFilename(outputName, 'edited')}.pdf`;
-      triggerBlobDownload(blob, filename);
-      onNotify('success', 'Edited PDF saved', `${filename} • ${formatBytes(blob.size)}`);
+      setPreviewPdf({ blob, filename });
+      onNotify('success', 'Edited PDF ready to view', `${filename} • ${formatBytes(blob.size)}`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to save PDF.';
       setError(msg);
@@ -902,7 +904,7 @@ export function EditPdfPage({ onNotify }: EditPdfPageProps) {
                 className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
               >
                 {isSaving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
-                Save &amp; Download PDF
+                Preview &amp; Save PDF
               </button>
             </div>
           </div>
@@ -1219,6 +1221,19 @@ export function EditPdfPage({ onNotify }: EditPdfPageProps) {
             </aside>
           </div>
         </div>
+      )}
+
+      {previewPdf && (
+        <PdfPreviewModal
+          blob={previewPdf.blob}
+          filename={previewPdf.filename}
+          title="Edited PDF Preview"
+          onClose={() => setPreviewPdf(null)}
+          onDownload={() => {
+            triggerBlobDownload(previewPdf.blob, previewPdf.filename);
+            onNotify('success', 'Edited PDF downloaded', `${previewPdf.filename} • ${formatBytes(previewPdf.blob.size)}`);
+          }}
+        />
       )}
     </div>
   );

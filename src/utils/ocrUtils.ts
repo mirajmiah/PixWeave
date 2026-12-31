@@ -969,10 +969,10 @@ function hasNonAsciiChars(text: string): boolean {
   return /[^\x00-\x7F]/.test(text);
 }
 
-export async function exportTextAsPdf(
+export async function buildTextPdf(
   text: string,
   filenameBase = 'extracted-text'
-): Promise<void> {
+): Promise<{ blob: Blob; filename: string }> {
   const safe = sanitizeFilename(filenameBase, 'extracted-text');
   const pdfDoc = await PDFDocument.create();
   const hasTables = text.split(/\r?\n/).some(isPipeTableLine);
@@ -1105,5 +1105,13 @@ export async function exportTextAsPdf(
 
   const pdfBytes = await pdfDoc.save();
   const blob = new Blob([pdfBytes.slice().buffer as ArrayBuffer], { type: 'application/pdf' });
-  triggerBlobDownload(blob, `${safe}.pdf`);
+  return { blob, filename: `${safe}.pdf` };
+}
+
+export async function exportTextAsPdf(
+  text: string,
+  filenameBase = 'extracted-text'
+): Promise<void> {
+  const { blob, filename } = await buildTextPdf(text, filenameBase);
+  triggerBlobDownload(blob, filename);
 }

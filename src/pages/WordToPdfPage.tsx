@@ -9,7 +9,6 @@ import {
   Sliders,
   Sparkles,
   Eye,
-  X,
 } from 'lucide-react';
 import {
   WordPdfPageSize,
@@ -20,6 +19,7 @@ import {
 } from '../utils/wordToPdfUtils';
 import { formatBytes, triggerBlobDownload } from '../utils/format';
 import { Dropzone } from '../components/Dropzone';
+import { PdfPreviewModal } from '../components/PdfPreviewModal';
 
 interface WordToPdfPageProps {
   onNotify: (type: 'success' | 'error' | 'info' | 'warning', title: string, description?: string) => void;
@@ -148,27 +148,13 @@ export function WordToPdfPage({ onNotify }: WordToPdfPageProps) {
       )}
 
       {showPreview && result && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/75 p-4"
-          onClick={() => setShowPreview(false)}
-        >
-          <div
-            className="flex h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
-              <span className="text-sm font-bold text-slate-900">{result.filename}</span>
-              <button
-                type="button"
-                onClick={() => setShowPreview(false)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <iframe src={result.url} title="PDF Preview" className="h-full w-full flex-1 bg-slate-100" />
-          </div>
-        </div>
+        <PdfPreviewModal
+          blob={result.blob}
+          filename={result.filename}
+          title="Converted PDF Preview"
+          onClose={() => setShowPreview(false)}
+          onDownload={() => triggerBlobDownload(result.blob, result.filename)}
+        />
       )}
 
       {!docInfo ? (

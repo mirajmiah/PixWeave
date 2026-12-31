@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import JSZip from 'jszip';
 import {
   Camera,
-  Download,
   Archive,
   Trash2,
   RotateCw,
@@ -15,9 +14,9 @@ import {
   Plus,
   X,
   SwitchCamera,
-  FileText,
   Sparkles,
   CheckCircle2,
+  Eye,
 } from 'lucide-react';
 import { ImageRotation } from '../types/image';
 import { validateAndLoadImages } from '../utils/imageUtils';
@@ -39,6 +38,7 @@ import {
   renderScannedPage,
 } from '../utils/scannerUtils';
 import { Dropzone } from '../components/Dropzone';
+import { PdfPreviewModal } from '../components/PdfPreviewModal';
 
 interface ScannerPageProps {
   onNotify: (type: 'success' | 'error' | 'info' | 'warning', title: string, description?: string) => void;
@@ -85,6 +85,7 @@ export function DocumentScannerPage({ onNotify }: ScannerPageProps) {
 
   const [isProcessing, setIsProcessing] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
+  const [previewPdf, setPreviewPdf] = useState<{ blob: Blob; filename: string; pageCount: number } | null>(null);
   const replaceInputRef = useRef<HTMLInputElement | null>(null);
   const replaceTargetIdRef = useRef<string | null>(null);
   const pagesRef = useRef<ScannedPageItem[]>([]);
@@ -378,11 +379,12 @@ export function DocumentScannerPage({ onNotify }: ScannerPageProps) {
           marginMm: pdfMarginMm,
         }
       );
-      triggerBlobDownload(result.blob, `pixweave-scan-${result.pageCount}pages.pdf`);
+      const filename = `pixweave-scan-${result.pageCount}pages.pdf`;
+      setPreviewPdf({ blob: result.blob, filename, pageCount: result.pageCount });
       onNotify(
         'success',
-        `Scanned PDF downloaded (${result.pageCount} pages)`,
-        formatBytes(result.blob.size)
+        `Scanned PDF ready (${result.pageCount} pages)`,
+        `${formatBytes(result.blob.size)} — review pages before downloading.`
       );
     } catch (err) {
       onNotify('error', 'PDF export failed', err instanceof Error ? err.message : undefined);
@@ -467,8 +469,8 @@ export function DocumentScannerPage({ onNotify }: ScannerPageProps) {
               disabled={isExporting}
               className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:opacity-60"
             >
-              <Download className="h-4 w-4" />
-              Export PDF ({pages.length})
+              <Eye className="h-4 w-4" />
+              Preview &amp; Export PDF ({pages.length})
             </button>
           )}
         </div>
@@ -950,8 +952,8 @@ export function DocumentScannerPage({ onNotify }: ScannerPageProps) {
                   disabled={isExporting || isProcessing}
                   className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white shadow-md transition hover:bg-indigo-700 disabled:opacity-60"
                 >
-                  <FileText className="h-4 w-4" />
-                  Download PDF ({pages.length} {pages.length === 1 ? 'Page' : 'Pages'})
+                  <Eye className="h-4 w-4" />
+                  Preview &amp; Download PDF ({pages.length} {pages.length === 1 ? 'Page' : 'Pages'})
                 </button>
 
                 <div className="grid grid-cols-2 gap-2">
@@ -978,6 +980,23 @@ export function DocumentScannerPage({ onNotify }: ScannerPageProps) {
             </div>
           </aside>
         </div>
+      )}
+
+      {previewPdf && (
+        <PdfPreviewModal
+          blob={previewPdf.blob}
+          filename={previewPdf.filename}
+          title="Scanned PDF Preview"
+          onClose={() => setPreviewPdf(null)}
+          onDownload={() => {
+            triggerBlobDownload(previewPdf.blob, previewPdf.filename);
+            onNotify(
+              'success',
+              `Scanned PDF downloaded (${previewPdf.pageCount} pages)`,
+              formatBytes(previewPdf.blob.size)
+            );
+          }}
+        />
       )}
     </div>
   );

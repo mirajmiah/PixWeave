@@ -17,23 +17,24 @@ import {
 } from 'lucide-react';
 import { ImageRotation, UploadedImage } from '../types/image';
 import { validateAndLoadImages } from '../utils/imageUtils';
-import { formatBytes } from '../utils/format';
+import { formatBytes, triggerBlobDownload } from '../utils/format';
 import {
   DEFAULT_OCR_EDIT,
   OCR_LANGUAGES,
   OcrEditSettings,
   OcrImageResult,
   OcrLayoutMode,
+  buildTextPdf,
   combineOcrResults,
   convertPipeTablesToTsv,
   exportTextAsDocx,
-  exportTextAsPdf,
   exportTextAsTxt,
   runOcrOnImages,
 } from '../utils/ocrUtils';
 import { Dropzone } from '../components/Dropzone';
 import { InteractiveCropBox } from '../components/InteractiveCropBox';
 import { StraightenRuler } from '../components/StraightenRuler';
+import { PdfPreviewModal } from '../components/PdfPreviewModal';
 
 interface OcrPageProps {
   onNotify: (type: 'success' | 'error' | 'info' | 'warning', title: string, description?: string) => void;
@@ -51,6 +52,7 @@ export function OcrPage({ onNotify }: OcrPageProps) {
   const [isLoadingFiles, setIsLoadingFiles] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
+  const [previewPdf, setPreviewPdf] = useState<{ blob: Blob; filename: string } | null>(null);
   const [progress, setProgress] = useState({ currentImage: 0, totalImages: 0, status: '', pct: 0 });
   const [error, setError] = useState<string | null>(null);
 
@@ -240,10 +242,10 @@ export function OcrPage({ onNotify }: OcrPageProps) {
     if (!extractedText.trim()) return;
     setIsExporting(true);
     try {
-      await exportTextAsPdf(extractedText, 'pixweave-ocr-text');
-      onNotify('success', 'PDF downloaded');
+      const built = await buildTextPdf(extractedText, 'pixweave-ocr-text');
+      setPreviewPdf(built);
     } catch (err) {
-      onNotify('error', 'PDF export failed', err instanceof Error ? err.message : undefined);
+      onNotify('error', 'PDF preview failed', err instanceof Error ? err.message : undefined);
     } finally {
       setIsExporting(false);
     }
@@ -762,6 +764,19 @@ export function OcrPage({ onNotify }: OcrPageProps) {
             </div>
           </div>
         </div>
+      )}
+
+      {previewPdf && (
+        <PdfPreviewModal
+          blob={previewPdf.blob}
+          filename={previewPdf.filename}
+          title="OCR PDF Preview"
+          onClose={() => setPreviewPdf(null)}
+          onDownload={() => {
+            triggerBlobDownload(previewPdf.blob, previewPdf.filename);
+            onNotify('success', 'PDF downloaded', previewPdf.filename);
+          }}
+        />
       )}
     </div>
   );

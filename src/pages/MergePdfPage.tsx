@@ -13,7 +13,6 @@ import {
   CheckCircle2,
   AlertCircle,
   Eye,
-  X,
   Check,
   Layers,
   Files,
@@ -30,6 +29,7 @@ import {
   mergePdfPages,
 } from '../utils/mergePdfUtils';
 import { Dropzone } from '../components/Dropzone';
+import { PdfPreviewModal } from '../components/PdfPreviewModal';
 
 interface MergePdfPageProps {
   onNotify: (type: 'success' | 'error' | 'info' | 'warning', title: string, description?: string) => void;
@@ -325,38 +325,15 @@ export function MergePdfPage({ onNotify }: MergePdfPageProps) {
         </div>
       )}
 
-      {/* Preview Modal */}
+      {/* Preview Modal (PDF.js — works on mobile & desktop) */}
       {showPdfPreview && result && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/75 p-4"
-          onClick={() => setShowPdfPreview(false)}
-        >
-          <div
-            className="flex h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
-              <div>
-                <p className="text-sm font-bold text-slate-900">{result.filename}</p>
-                <p className="text-xs text-slate-500">
-                  {result.pageCount} pages &bull; {formatBytes(result.size)}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowPdfPreview(false)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <iframe
-              src={result.url}
-              title="Merged PDF Preview"
-              className="h-full w-full flex-1 bg-slate-100"
-            />
-          </div>
-        </div>
+        <PdfPreviewModal
+          blob={result.blob}
+          filename={result.filename}
+          title="Merged PDF Preview"
+          onClose={() => setShowPdfPreview(false)}
+          onDownload={() => triggerBlobDownload(result.blob, result.filename)}
+        />
       )}
 
       {files.length === 0 ? (
