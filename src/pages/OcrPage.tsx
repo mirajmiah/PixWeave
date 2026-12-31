@@ -23,6 +23,7 @@ import {
   OCR_LANGUAGES,
   OcrEditSettings,
   OcrImageResult,
+  OcrLayoutMode,
   combineOcrResults,
   exportTextAsDocx,
   exportTextAsPdf,
@@ -447,22 +448,46 @@ export function OcrPage({ onNotify }: OcrPageProps) {
                   )}
 
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-700">
-                      <input
-                        type="checkbox"
-                        checked={activeEdit.grayscale}
-                        onChange={(e) => updateActiveEdit({ grayscale: e.target.checked })}
-                        className="rounded border-slate-300 text-indigo-600"
-                      />
-                      Grayscale (Improves OCR accuracy)
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => updateActiveEdit(DEFAULT_OCR_EDIT)}
-                      className="text-[11px] font-semibold text-indigo-600 hover:underline"
-                    >
-                      Reset edits
-                    </button>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={activeEdit.grayscale}
+                          onChange={(e) => updateActiveEdit({ grayscale: e.target.checked })}
+                          className="rounded border-slate-300 text-indigo-600"
+                        />
+                        Grayscale
+                      </label>
+                      <label className="flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={activeEdit.cleanTableGrid}
+                          onChange={(e) => updateActiveEdit({ cleanTableGrid: e.target.checked })}
+                          className="rounded border-slate-300 text-indigo-600"
+                        />
+                        Remove Table Lines
+                      </label>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <select
+                        value={activeEdit.layoutMode}
+                        onChange={(e) =>
+                          updateActiveEdit({ layoutMode: e.target.value as OcrLayoutMode })
+                        }
+                        aria-label="OCR Layout Mode"
+                        className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700"
+                      >
+                        <option value="auto">Auto Layout</option>
+                        <option value="table">Table / Rows</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => updateActiveEdit(DEFAULT_OCR_EDIT)}
+                        className="text-[11px] font-semibold text-indigo-600 hover:underline"
+                      >
+                        Reset
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>

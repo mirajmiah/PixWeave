@@ -29,11 +29,15 @@ export const OCR_LANGUAGES: OcrLanguageOption[] = [
   { code: 'mar', label: 'Marathi', nativeName: 'मराठी' },
 ];
 
+export type OcrLayoutMode = 'auto' | 'table';
+
 export interface OcrEditSettings {
   rotation: ImageRotation;
   brightness: number; // 50 to 150 (100 = normal)
   contrast: number; // 50 to 200 (100 = normal)
   grayscale: boolean;
+  cleanTableGrid: boolean;
+  layoutMode: OcrLayoutMode;
   /** Crop percentages 0..100 */
   cropTop: number;
   cropBottom: number;
@@ -44,8 +48,10 @@ export interface OcrEditSettings {
 export const DEFAULT_OCR_EDIT: OcrEditSettings = {
   rotation: 0,
   brightness: 100,
-  contrast: 110,
-  grayscale: false,
+  contrast: 120,
+  grayscale: true,
+  cleanTableGrid: true,
+  layoutMode: 'auto',
   cropTop: 0,
   cropBottom: 0,
   cropLeft: 0,
@@ -59,10 +65,150 @@ export interface OcrImageResult {
   confidence: number;
 }
 
+/**
+ * Enhances luminance contrast, whitens light shaded cell fills / paper background,
+ * gently sharpens edges, and removes long straight horizontal/vertical table border lines
+ * so Tesseract does not hallucinate `[`, `]`, or `|` characters on gridded tables.
+ */
+function enhanceAndCleanOcrCanvas(
+  canvas: HTMLCanvasElement,
+  cleanTableGrid: boolean
+): { detectedGridLines: number } {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return { detectedGridLines: 0 };
+
+  const w = canvas.width;
+  const h = canvas.height;
+  const imgData = ctx.getImageData(0, 0, w, h);
+  const d = imgData.data;
+
+  // Step 1: Convert to crisp grayscale luminance & whiten light gray cell shading (> 188 -> 255)
+  const gray = new Uint8ClampedArray(w * h);
+  for (let i = 0, p = 0; i < w * h; i++, p += 4) {
+    const lum = 0.2126 * d[p] + 0.7152 * d[p + 1] + 0.0722 * d[p + 2];
+    let val: number;
+    if (lum >= 188) {
+      val = 255;
+    } else if (lum <= 50) {
+      val = Math.round(lum * 0.5);
+    } else {
+      // Smooth contrast stretch between 50..188 -> 25..245 keeping anti-aliased strokes clean
+      val = Math.round(25 + ((lum - 50) / 138) * 220);
+    }
+    gray[i] = val;
+  }
+
+  // Step 2: Light unsharp-style edge crispness on upscaled text
+  const sharp = new Uint8ClampedArray(gray);
+  for (let y = 1; y < h - 1; y++) {
+    const row = y * w;
+    for (let x = 1; x < w - 1; x++) {
+      const idx = row + x;
+      const center = gray[idx];
+      if (center === 255) continue;
+      const avgNeighbors =
+        (gray[idx - 1] + gray[idx + 1] + gray[idx - w] + gray[idx + w]) * 0.25;
+      const sharpened = Math.round(center + (center - avgNeighbors) * 0.45);
+      sharp[idx] = Math.max(0, Math.min(255, sharpened));
+    }
+  }
+
+  // Step 3: Remove long straight table borders (never touches short text strokes!)
+  let detectedGridLines = 0;
+  if (cleanTableGrid) {
+    const darkThresh = 165;
+    const minHRun = Math.max(100, Math.round(w * 0.14));
+    const minVRun = Math.max(85, Math.round(h * 0.11));
+    const eraseMask = new Uint8Array(w * h);
+
+    // Detect long horizontal table grid lines
+    for (let y = 0; y < h; y++) {
+      const rowOff = y * w;
+      let x = 0;
+      while (x < w) {
+        if (sharp[rowOff + x] < darkThresh) {
+          const start = x;
+          while (x < w && sharp[rowOff + x] < darkThresh) x++;
+          const runLen = x - start;
+          if (runLen >= minHRun) {
+            detectedGridLines++;
+            for (let rx = start; rx < x; rx++) {
+              // Check vertical cross-section: erase thin horizontal border line
+              // while leaving taller crossing character strokes untouched
+              let upDist = 0;
+              while (upDist <= 7 && y - upDist >= 0 && sharp[(y - upDist) * w + rx] < darkThresh) {
+                upDist++;
+              }
+              let downDist = 0;
+              while (downDist <= 7 && y + downDist < h && sharp[(y + downDist) * w + rx] < darkThresh) {
+                downDist++;
+              }
+              if (upDist + downDist <= 9) {
+                for (let ey = Math.max(0, y - 1); ey <= Math.min(h - 1, y + 1); ey++) {
+                  eraseMask[ey * w + rx] = 1;
+                }
+              }
+            }
+          }
+        } else {
+          x++;
+        }
+      }
+    }
+
+    // Detect long vertical table grid lines (e.g. column dividers across rows)
+    for (let x = 0; x < w; x++) {
+      let y = 0;
+      while (y < h) {
+        if (sharp[y * w + x] < darkThresh) {
+          const start = y;
+          while (y < h && sharp[y * w + x] < darkThresh) y++;
+          const runLen = y - start;
+          if (runLen >= minVRun) {
+            detectedGridLines++;
+            for (let ry = start; ry < y; ry++) {
+              let leftDist = 0;
+              while (leftDist <= 7 && x - leftDist >= 0 && sharp[ry * w + (x - leftDist)] < darkThresh) {
+                leftDist++;
+              }
+              let rightDist = 0;
+              while (rightDist <= 7 && x + rightDist < w && sharp[ry * w + (x + rightDist)] < darkThresh) {
+                rightDist++;
+              }
+              if (leftDist + rightDist <= 9) {
+                for (let ex = Math.max(0, x - 2); ex <= Math.min(w - 1, x + 2); ex++) {
+                  eraseMask[ry * w + ex] = 1;
+                }
+              }
+            }
+          }
+        } else {
+          y++;
+        }
+      }
+    }
+
+    for (let i = 0; i < w * h; i++) {
+      if (eraseMask[i]) sharp[i] = 255;
+    }
+  }
+
+  for (let i = 0, p = 0; i < w * h; i++, p += 4) {
+    const v = sharp[i];
+    d[p] = v;
+    d[p + 1] = v;
+    d[p + 2] = v;
+    d[p + 3] = 255;
+  }
+
+  ctx.putImageData(imgData, 0, 0);
+  return { detectedGridLines };
+}
+
 export async function preprocessImageForOcr(
   previewUrl: string,
   edit: OcrEditSettings
-): Promise<Blob> {
+): Promise<{ blob: Blob; detectedGridLines: number }> {
   const img = await loadImageElement(previewUrl);
   const srcW = img.naturalWidth;
   const srcH = img.naturalHeight;
@@ -95,9 +241,18 @@ export async function preprocessImageForOcr(
   const cropW = Math.max(10, rotW - leftPx - rightPx);
   const cropH = Math.max(10, rotH - topPx - bottomPx);
 
+  // Upscale low/medium-resolution screenshots & tables so small text reaches ~28-35px cap height
+  const longestSide = Math.max(cropW, cropH);
+  let upscale = 1;
+  if (longestSide < 1200) upscale = 2.5;
+  else if (longestSide < 2200) upscale = Math.min(2.2, 2700 / longestSide);
+
+  const outW = Math.max(10, Math.round(cropW * upscale));
+  const outH = Math.max(10, Math.round(cropH * upscale));
+
   const outCanvas = document.createElement('canvas');
-  outCanvas.width = cropW;
-  outCanvas.height = cropH;
+  outCanvas.width = outW;
+  outCanvas.height = outH;
   const ctx = outCanvas.getContext('2d');
   if (!ctx) throw new Error('Could not initialize canvas context.');
 
@@ -110,11 +265,17 @@ export async function preprocessImageForOcr(
     .join(' ');
   ctx.filter = filters;
   ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, cropW, cropH);
-  ctx.drawImage(rotCanvas, leftPx, topPx, cropW, cropH, 0, 0, cropW, cropH);
+  ctx.fillRect(0, 0, outW, outH);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(rotCanvas, leftPx, topPx, cropW, cropH, 0, 0, outW, outH);
 
   rotCanvas.width = 0;
   rotCanvas.height = 0;
+
+  // Reset filter before raw pixel manipulation
+  ctx.filter = 'none';
+  const { detectedGridLines } = enhanceAndCleanOcrCanvas(outCanvas, edit.cleanTableGrid);
 
   const blob = await new Promise<Blob>((resolve, reject) => {
     outCanvas.toBlob(
@@ -125,7 +286,7 @@ export async function preprocessImageForOcr(
 
   outCanvas.width = 0;
   outCanvas.height = 0;
-  return blob;
+  return { blob, detectedGridLines };
 }
 
 export async function runOcrOnImages(
@@ -151,6 +312,7 @@ export async function runOcrOnImages(
   });
 
   const Tesseract = await import('tesseract.js');
+  const PSM = Tesseract.PSM;
   const worker = await Tesseract.createWorker(language, 1, {
     logger: (m) => {
       if (m.status === 'recognizing text') {
@@ -185,17 +347,38 @@ export async function runOcrOnImages(
       onProgress?.({
         currentImage: i + 1,
         totalImages: images.length,
-        status: `Preparing "${img.name}"...`,
+        status: `Enhancing "${img.name}"...`,
         pct: 10,
       });
 
-      const preparedBlob = await preprocessImageForOcr(img.previewUrl, edit);
+      const { blob: preparedBlob, detectedGridLines } = await preprocessImageForOcr(
+        img.previewUrl,
+        edit
+      );
+
+      // Use SINGLE_BLOCK (PSM 6) for tables & structured grids so rows stay strictly aligned;
+      // otherwise AUTO (PSM 3) for mixed multi-column prose.
+      const isTableLayout =
+        edit.layoutMode === 'table' || (edit.layoutMode === 'auto' && detectedGridLines >= 4);
+
+      await worker.setParameters({
+        tessedit_pageseg_mode: isTableLayout ? PSM.SINGLE_BLOCK : PSM.AUTO,
+        preserve_interword_spaces: '1',
+        user_defined_dpi: '300',
+      });
+
       const { data } = await worker.recognize(preparedBlob);
+
+      // Clean excessive blank lines while preserving tabular column spacing
+      const cleanedText = (data.text || '')
+        .replace(/[ \t]+\n/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
 
       results.push({
         imageId: img.id,
         filename: img.name,
-        text: (data.text || '').trim(),
+        text: cleanedText,
         confidence: Math.round(data.confidence || 0),
       });
 
