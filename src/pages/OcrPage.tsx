@@ -25,6 +25,7 @@ import {
   OcrImageResult,
   OcrLayoutMode,
   combineOcrResults,
+  convertPipeTablesToTsv,
   exportTextAsDocx,
   exportTextAsPdf,
   exportTextAsTxt,
@@ -198,6 +199,23 @@ export function OcrPage({ onNotify }: OcrPageProps) {
       onNotify('success', 'Copied to clipboard');
     }
   };
+
+  const handleCopyTsv = async () => {
+    if (!extractedText) return;
+    const tsv = convertPipeTablesToTsv(extractedText);
+    try {
+      await navigator.clipboard.writeText(tsv);
+      onNotify('success', 'Copied for Excel / Sheets', 'Paste directly into Excel or Google Sheets.');
+    } catch {
+      onNotify('error', 'Copy failed');
+    }
+  };
+
+  const hasDetectedPipeTable = extractedText.split(/\r?\n/).some((l) => {
+    const t = l.trim();
+    return t.startsWith('|') && t.endsWith('|') && t.includes(' | ');
+  });
+  const totalTablesDetected = results.reduce((sum, r) => sum + (r.tablesDetected || 0), 0);
 
   const handleSelectAllText = () => {
     textAreaRef.current?.focus();
@@ -638,11 +656,13 @@ export function OcrPage({ onNotify }: OcrPageProps) {
                     <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
                       <CheckCircle2 className="h-3 w-3" />
                       Done
+                      {totalTablesDetected > 0 &&
+                        ` • ${totalTablesDetected} ${totalTablesDetected === 1 ? 'Table' : 'Tables'}`}
                     </span>
                   )}
                 </div>
 
-                <div className="flex items-center gap-1.5 text-xs">
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
                   <button
                     type="button"
                     onClick={handleSelectAllText}
@@ -652,6 +672,17 @@ export function OcrPage({ onNotify }: OcrPageProps) {
                     <CheckSquare className="h-3.5 w-3.5" />
                     Select All
                   </button>
+                  {hasDetectedPipeTable && (
+                    <button
+                      type="button"
+                      onClick={handleCopyTsv}
+                      disabled={!extractedText}
+                      className="inline-flex items-center gap-1 rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-1 font-semibold text-teal-800 hover:bg-teal-100 disabled:opacity-40"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                      Excel (TSV)
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={handleCopy}
@@ -676,8 +707,9 @@ export function OcrPage({ onNotify }: OcrPageProps) {
                 ref={textAreaRef}
                 value={extractedText}
                 onChange={(e) => setExtractedText(e.target.value)}
+                wrap={hasDetectedPipeTable ? 'off' : 'soft'}
                 placeholder="Extracted text will appear here after you click 'Extract Text'. You can edit it freely before copying or downloading."
-                className="min-h-[360px] flex-1 resize-none p-4 font-mono text-sm leading-relaxed text-slate-900 outline-none placeholder:font-sans placeholder:text-slate-400"
+                className="min-h-[360px] flex-1 resize-none overflow-x-auto p-4 font-mono text-xs leading-relaxed text-slate-900 outline-none placeholder:font-sans placeholder:text-sm placeholder:text-slate-400 sm:text-[13px]"
               />
 
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/70 px-4 py-3">
