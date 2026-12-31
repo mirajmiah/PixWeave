@@ -82,10 +82,24 @@ function checkGsResult(result: { exitCode: number; stdout: string; stderr: strin
 interface GsRunOptions {
   preset: 'prepress' | 'printer' | 'ebook' | 'screen';
   dpi?: number | null;
-  jpegQ?: number | null;
+  qFactor?: number | null; // PostScript DCT QFactor (0.15=ultra high .. 2.5=compact; replaces ignored -dJPEGQ)
+  passThroughJpeg?: boolean;
   downsample: boolean;
   grayscale: boolean;
   removeMetadata: boolean;
+}
+
+/** Converts a 10..100 UI quality slider into Ghostscript's PostScript QFactor (lower = sharper). */
+function qualityToQFactor(quality: number): number {
+  const q = Math.min(100, Math.max(10, quality));
+  if (q >= 90) return 0.25;
+  if (q >= 80) return 0.45;
+  if (q >= 70) return 0.75;
+  if (q >= 60) return 1.1;
+  if (q >= 50) return 1.5;
+  if (q >= 40) return 2.0;
+  if (q >= 30) return 2.6;
+  return 3.2;
 }
 
 const META_STRIP_PS = Buffer.from(
@@ -114,7 +128,17 @@ async function runGhostscriptPdfwrite(
     '-dAutoRotatePages=/None',
   ];
 
-  if (opts.downsample && opts.dpi && opts.dpi >= 40 && opts.dpi <= 600) {
+  if (opts.passThroughJpeg === false) {
+    args.push(
+      '-dPassThroughJPEGImages=false',
+      '-dAutoFilterColorImages=false',
+      '-dColorImageFilter=/DCTEncode',
+      '-dAutoFilterGrayImages=false',
+      '-dGrayImageFilter=/DCTEncode'
+    );
+  }
+
+  if (opts.downsample && opts.dpi && opts.dpi >= 72 && opts.dpi <= 600) {
     args.push(
       '-dDownsampleColorImages=true',
       `-dColorImageResolution=${opts.dpi}`,
@@ -133,10 +157,6 @@ async function runGhostscriptPdfwrite(
     );
   }
 
-  if (opts.jpegQ && opts.jpegQ >= 10 && opts.jpegQ <= 100) {
-    args.push(`-dJPEGQ=${Math.round(opts.jpegQ)}`);
-  }
-
   if (opts.grayscale) {
     args.push(
       '-sColorConversionStrategy=Gray',
@@ -145,10 +165,23 @@ async function runGhostscriptPdfwrite(
   }
 
   const inputMap = new Map<string, Uint8Array>([['input.pdf', inputBytes]]);
-  args.push('-o', 'out.pdf', 'input.pdf');
+  args.push('-o', 'out.pdf');
+
+  // Ghostscript pdfwrite ignores -dJPEGQ; actual JPEG quality uses ColorImageDict/GrayImageDict QFactor!
+  if (opts.qFactor && opts.qFactor > 0) {
+    const qf = Number(opts.qFactor.toFixed(2));
+    const dict = `<< /QFactor ${qf} /Blend 1 /HSample [2 1 1 2] /VSample [2 1 1 2] >>`;
+    args.push(
+      '-c',
+      `<< /ColorACSImageDict ${dict} /ColorImageDict ${dict} /GrayACSImageDict ${dict} /GrayImageDict ${dict} >> setdistillerparams`
+    );
+  }
+
   if (opts.removeMetadata) {
     inputMap.set('strip_meta.ps', new Uint8Array(META_STRIP_PS));
-    args.push('strip_meta.ps');
+    args.push('-f', 'input.pdf', 'strip_meta.ps');
+  } else {
+    args.push('-f', 'input.pdf');
   }
 
   const result = await gs.execute(args, inputMap);
@@ -569,45 +602,77 @@ export default async function handler(req: IncomingMessage, res: VercelResponse)
     };
 
     if (mode === 'custom' && targetBytes > 0) {
-      // Progressive Ghostscript + TJ micro-kerning passes: highest quality first until target is met cleanly
+      // Progressive Ghostscript + QFactor + TJ micro-kerning passes:
+      // keeps original image sharpness as high as possible while hitting targetBytes cleanly
       const passes: { opts: GsRunOptions; label: string; mergeLimit: number }[] = [
         {
-          opts: { preset: 'prepress', dpi: null, downsample: true, grayscale, removeMetadata },
-          label: '/prepress',
+          opts: { preset: 'prepress', dpi: null, downsample: false, grayscale, removeMetadata },
+          label: '/prepress (Original Images)',
           mergeLimit: 0,
         },
         {
-          opts: { preset: 'ebook', dpi: null, downsample: true, grayscale, removeMetadata },
-          label: '/ebook',
-          mergeLimit: 12,
-        },
-        {
-          opts: { preset: 'screen', dpi: null, downsample: true, grayscale, removeMetadata },
-          label: '/screen',
-          mergeLimit: 12,
-        },
-        {
           opts: {
-            preset: 'screen',
-            dpi: downsample ? 72 : null,
-            jpegQ: 35,
-            downsample,
+            preset: 'ebook',
+            dpi: null,
+            qFactor: 1.0,
+            passThroughJpeg: false,
+            downsample: false,
             grayscale,
             removeMetadata,
           },
-          label: '/screen (Ultra Sharp)',
+          label: '/ebook (Sharp Images)',
+          mergeLimit: 15,
+        },
+        {
+          opts: {
+            preset: 'ebook',
+            dpi: null,
+            qFactor: 2.0,
+            passThroughJpeg: false,
+            downsample: false,
+            grayscale,
+            removeMetadata,
+          },
+          label: '/ebook (Full-Res Compact)',
           mergeLimit: 25,
         },
         {
           opts: {
-            preset: 'screen',
-            dpi: downsample ? 72 : null,
-            jpegQ: 30,
+            preset: 'ebook',
+            dpi: downsample ? 150 : null,
+            qFactor: 1.5,
+            passThroughJpeg: false,
             downsample,
             grayscale,
             removeMetadata,
           },
-          label: '/screen (Max Sharp)',
+          label: '/ebook (150 DPI)',
+          mergeLimit: 40,
+        },
+        {
+          opts: {
+            preset: 'ebook',
+            dpi: downsample ? 120 : null,
+            qFactor: 2.0,
+            passThroughJpeg: false,
+            downsample,
+            grayscale,
+            removeMetadata,
+          },
+          label: '/ebook (120 DPI)',
+          mergeLimit: 40,
+        },
+        {
+          opts: {
+            preset: 'ebook',
+            dpi: downsample ? 100 : null,
+            qFactor: 2.4,
+            passThroughJpeg: false,
+            downsample,
+            grayscale,
+            removeMetadata,
+          },
+          label: '/ebook (100 DPI)',
           mergeLimit: 40,
         },
       ];
@@ -634,35 +699,59 @@ export default async function handler(req: IncomingMessage, res: VercelResponse)
       );
     } else if (mode === 'recommended') {
       await tryCandidate(
-        { preset: 'ebook', dpi: null, downsample: true, grayscale: false, removeMetadata },
-        '/ebook',
+        {
+          preset: 'ebook',
+          dpi: 150,
+          qFactor: 0.75,
+          passThroughJpeg: false,
+          downsample: true,
+          grayscale: false,
+          removeMetadata,
+        },
+        '/ebook (150 DPI)',
         true,
         12
       );
     } else if (mode === 'high') {
       await tryCandidate(
-        { preset: 'ebook', dpi: 110, jpegQ: 60, downsample: true, grayscale: false, removeMetadata },
-        '/ebook (110 DPI)',
+        {
+          preset: 'ebook',
+          dpi: 150,
+          qFactor: 1.35,
+          passThroughJpeg: false,
+          downsample: true,
+          grayscale: false,
+          removeMetadata,
+        },
+        '/ebook (150 DPI Compact)',
         true,
-        15
+        20
       );
     } else if (mode === 'extreme') {
       await tryCandidate(
-        { preset: 'screen', dpi: 72, jpegQ: 45, downsample: true, grayscale: false, removeMetadata },
-        '/screen (72 DPI)',
+        {
+          preset: 'ebook',
+          dpi: 120,
+          qFactor: 2.0,
+          passThroughJpeg: false,
+          downsample: true,
+          grayscale: false,
+          removeMetadata,
+        },
+        '/ebook (120 DPI Max)',
         true,
-        25
+        40
       );
     } else {
       // Custom quality/DPI mode without target size
-      const preset: GsRunOptions['preset'] =
-        quality >= 85 ? 'prepress' : quality >= 55 ? 'ebook' : 'screen';
-      const mergeLimit = quality >= 85 ? 0 : quality >= 55 ? 12 : 25;
+      const preset: GsRunOptions['preset'] = quality >= 85 ? 'prepress' : 'ebook';
+      const mergeLimit = quality >= 85 ? 0 : quality >= 55 ? 15 : 35;
       await tryCandidate(
         {
           preset,
           dpi: parsedDpi,
-          jpegQ: quality,
+          qFactor: qualityToQFactor(quality),
+          passThroughJpeg: quality >= 95,
           downsample,
           grayscale,
           removeMetadata,
