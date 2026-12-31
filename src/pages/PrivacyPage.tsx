@@ -17,9 +17,9 @@ export function PrivacyPage() {
           <section>
             <h2 className="text-base font-bold text-slate-900">1. Local Browser Processing</h2>
             <p className="mt-2">
-              PixWeave processes all uploaded images directly in your web browser using the
-              HTML5 Canvas API, pdf-lib, and JSZip. Your images, resized outputs, and generated PDF
-              documents are never transmitted to or stored on our servers.
+              PixWeave processes all uploaded images, PDFs, Word documents, and ZIP archives
+              directly inside your web browser. Your files, edits, and generated outputs are never
+              transmitted to or stored on our servers.
             </p>
           </section>
 

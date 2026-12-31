@@ -56,12 +56,12 @@ export function AboutPage() {
         <div className="mt-10 border-t border-slate-100 pt-8">
           <h2 className="text-lg font-bold text-slate-900">What you can do with PixWeave</h2>
           <ul className="mt-4 list-inside list-disc space-y-2 text-sm text-slate-600">
-            <li>Resize images by exact pixel dimensions, percentage scaling, or standard presets.</li>
-            <li>Compress and convert between JPG, PNG, and WEBP with background color control.</li>
-            <li>Compare original and processed images side-by-side with accurate file sizes.</li>
-            <li>Batch download all resized images inside a single ZIP archive.</li>
-            <li>Combine multiple images into one downloadable multi-page PDF document.</li>
-            <li>Reorder PDF pages, rotate individual images, and customize page sizes and margins.</li>
+            <li>Resize, crop, collage &amp; convert photos across JPG, PNG, WEBP, GIF &amp; BMP with exact KB/MB targeting.</li>
+            <li>Remove image backgrounds cleanly and export transparent or passport-sized color photos.</li>
+            <li>Compress PDFs without blurring selectable text, merge multiple PDFs, or edit &amp; annotate pages directly.</li>
+            <li>Convert PDF to editable Word (.DOCX), Word (.DOC/.DOCX) to PDF, and PDF pages to JPG/PNG images.</li>
+            <li>Extract text from images (OCR in English, Hindi, Bengali &amp; more) and scan documents with auto-perspective correction.</li>
+            <li>Create custom ZIP archives or safely preview and extract files from existing ZIP archives locally.</li>
           </ul>
         </div>
 
@@ -74,10 +74,10 @@ export function AboutPage() {
             <ArrowRight className="h-4 w-4" />
           </Link>
           <Link
-            to="/image-to-pdf"
+            to="/pdf-compressor"
             className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-5 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
           >
-            Try Image to PDF
+            Try PDF Compressor
           </Link>
         </div>
       </div>

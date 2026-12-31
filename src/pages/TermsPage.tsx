@@ -26,8 +26,8 @@ export function TermsPage() {
             <h2 className="text-base font-bold text-slate-900">2. Use of Tools</h2>
             <p className="mt-2">
               PixWeave is provided free of charge for lawful personal and commercial image
-              resizing, compression, format conversion, and PDF document creation. You are solely
-              responsible for ensuring that you have the right to process and distribute any images
+              editing, PDF processing, document conversion, and archive utilities. You are solely
+              responsible for ensuring that you have the right to process and distribute any files
               you load into the application.
             </p>
           </section>

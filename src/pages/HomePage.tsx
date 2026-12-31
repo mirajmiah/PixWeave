@@ -352,7 +352,7 @@ export function HomePage() {
         <div className="flex flex-col items-center">
           <Sparkles className="h-6 w-6 text-violet-600" />
           <h3 className="mt-2.5 text-sm font-semibold text-slate-900">No account needed</h3>
-          <p className="mt-1 text-xs text-slate-500">Works immediately with JPG, PNG, WEBP &amp; BMP.</p>
+          <p className="mt-1 text-xs text-slate-500">Works immediately with images, PDF, Word &amp; ZIP files.</p>
         </div>
       </div>
     </div>

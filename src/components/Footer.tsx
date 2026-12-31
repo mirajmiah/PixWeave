@@ -15,8 +15,8 @@ export function Footer() {
               <BrandLogo size="sm" />
             </Link>
             <p className="mt-3 max-w-md text-sm leading-relaxed text-slate-500">
-              Resize, compress, convert, and combine multiple images into a single multi-page PDF
-              document — directly in your browser with zero server uploads.
+              Resize, crop, compress, scan, extract text, and convert images, PDFs, Word docs &amp;
+              ZIP archives — directly in your browser with zero server uploads.
             </p>
             <div className="mt-4 inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-700">
               <ShieldCheck className="h-3.5 w-3.5" />
