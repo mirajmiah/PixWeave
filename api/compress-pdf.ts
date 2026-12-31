@@ -81,6 +81,7 @@ function checkGsResult(result: { exitCode: number; stdout: string; stderr: strin
 interface GsRunOptions {
   preset: 'prepress' | 'printer' | 'ebook' | 'screen';
   dpi?: number | null;
+  jpegQ?: number | null;
   downsample: boolean;
   grayscale: boolean;
   removeMetadata: boolean;
@@ -112,12 +113,14 @@ async function runGhostscriptPdfwrite(
     '-dAutoRotatePages=/None',
   ];
 
-  if (opts.downsample && opts.dpi && opts.dpi >= 50 && opts.dpi <= 600) {
+  if (opts.downsample && opts.dpi && opts.dpi >= 40 && opts.dpi <= 600) {
     args.push(
       '-dDownsampleColorImages=true',
       `-dColorImageResolution=${opts.dpi}`,
+      '-dColorImageDownsampleThreshold=1.0',
       '-dDownsampleGrayImages=true',
       `-dGrayImageResolution=${opts.dpi}`,
+      '-dGrayImageDownsampleThreshold=1.0',
       '-dDownsampleMonoImages=true',
       `-dMonoImageResolution=${Math.max(opts.dpi, 150)}`
     );
@@ -127,6 +130,10 @@ async function runGhostscriptPdfwrite(
       '-dDownsampleGrayImages=false',
       '-dDownsampleMonoImages=false'
     );
+  }
+
+  if (opts.jpegQ && opts.jpegQ >= 10 && opts.jpegQ <= 100) {
+    args.push(`-dJPEGQ=${Math.round(opts.jpegQ)}`);
   }
 
   if (opts.grayscale) {
@@ -298,8 +305,8 @@ export default async function handler(req: IncomingMessage, res: VercelResponse)
       ];
       if (downsample) {
         passes.push({
-          opts: { preset: 'screen', dpi: 72, downsample: true, grayscale, removeMetadata },
-          label: '/screen (72 DPI)',
+          opts: { preset: 'screen', dpi: 55, jpegQ: 35, downsample: true, grayscale, removeMetadata },
+          label: '/screen (55 DPI)',
         });
       }
 
@@ -328,17 +335,13 @@ export default async function handler(req: IncomingMessage, res: VercelResponse)
       );
     } else if (mode === 'high') {
       await tryCandidate(
-        { preset: 'ebook', dpi: 120, downsample: true, grayscale: false, removeMetadata },
-        '/ebook (120 DPI)'
-      );
-      await tryCandidate(
-        { preset: 'screen', dpi: null, downsample: true, grayscale: false, removeMetadata },
-        '/screen'
+        { preset: 'ebook', dpi: 110, jpegQ: 60, downsample: true, grayscale: false, removeMetadata },
+        '/ebook (110 DPI)'
       );
     } else if (mode === 'extreme') {
       await tryCandidate(
-        { preset: 'screen', dpi: 72, downsample: true, grayscale: false, removeMetadata },
-        '/screen'
+        { preset: 'screen', dpi: 72, jpegQ: 45, downsample: true, grayscale: false, removeMetadata },
+        '/screen (72 DPI)'
       );
     } else {
       // Custom quality/DPI mode without target size
@@ -348,6 +351,7 @@ export default async function handler(req: IncomingMessage, res: VercelResponse)
         {
           preset,
           dpi: parsedDpi,
+          jpegQ: quality,
           downsample,
           grayscale,
           removeMetadata,

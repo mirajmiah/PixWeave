@@ -1334,7 +1334,19 @@ export async function compressPdfDocument(
       if (hasTarget && finalTargetStatus === 'reached') {
         note = `Target reached using Ghostscript ${gsRes.preset} while keeping text sharp and selectable.`;
       } else if (hasTarget && finalTargetStatus === 'not-reached') {
-        note = `Target (${Math.round(targetBytes / 1024)} KB) could not be reached safely without rasterizing text. Best Ghostscript sharp result is ${Math.round(compressedSize / 1024)} KB (${gsRes.preset}).`;
+        let floorHint = '';
+        try {
+          const outDoc = await PDFDocument.load(bestBytes);
+          const bd = analyzePdfByteBreakdown(outDoc);
+          const parts: string[] = [];
+          if (bd.contentBytes >= 2048) parts.push(`Text/Vectors ${formatKbShort(bd.contentBytes)}`);
+          if (bd.fontBytes >= 2048) parts.push(`Fonts ${formatKbShort(bd.fontBytes)}`);
+          if (bd.imageBytes >= 1024) parts.push(`Images ${formatKbShort(bd.imageBytes)}`);
+          if (parts.length > 0) floorHint = ` (${parts.join(' • ')})`;
+        } catch {
+          // ignore
+        }
+        note = `Target (${Math.round(targetBytes / 1024)} KB) cannot be reached without rasterizing sharp text. Minimum Ghostscript sharp size is ${Math.round(compressedSize / 1024)} KB${floorHint}.`;
       } else if (bestBytes === item.bytes) {
         note = 'This PDF is already tightly optimized — returned unchanged to preserve 100% quality.';
       } else {
