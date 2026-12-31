@@ -63,18 +63,26 @@ export function ImageCropperPage({ onNotify }: ImageCropperPageProps) {
   const [lockAspect, setLockAspect] = useState(true);
 
   const [isLoadingFiles, setIsLoadingFiles] = useState(false);
+  const [isApplying, setIsApplying] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [progress, setProgress] = useState({ current: 0, total: 0 });
   const [error, setError] = useState<string | null>(null);
+  const [appliedIds, setAppliedIds] = useState<Record<string, boolean>>({});
 
   const replaceInputRef = useRef<HTMLInputElement | null>(null);
   const replaceTargetIdRef = useRef<string | null>(null);
   const imagesRef = useRef<UploadedImage[]>([]);
   imagesRef.current = images;
+  const originalBackupsRef = useRef<Record<string, UploadedImage>>({});
+  const ownedBlobUrlsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     return () => {
       imagesRef.current.forEach((img) => URL.revokeObjectURL(img.previewUrl));
+      Object.values(originalBackupsRef.current).forEach((orig) =>
+        URL.revokeObjectURL(orig.previewUrl)
+      );
+      ownedBlobUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
     };
   }, []);
 
@@ -175,20 +183,46 @@ export function ImageCropperPage({ onNotify }: ImageCropperPageProps) {
     setImages((prev) =>
       prev.map((img) => {
         if (img.id === targetId) {
-          URL.revokeObjectURL(img.previewUrl);
+          const orig = originalBackupsRef.current[targetId];
+          if (orig) {
+            URL.revokeObjectURL(orig.previewUrl);
+            delete originalBackupsRef.current[targetId];
+          }
+          if (img.previewUrl) {
+            URL.revokeObjectURL(img.previewUrl);
+            ownedBlobUrlsRef.current.delete(img.previewUrl);
+          }
           return rep;
         }
         return img;
       })
     );
+    setAppliedIds((prev) => {
+      const next = { ...prev };
+      delete next[targetId];
+      return next;
+    });
     if (activeId === targetId) setActiveId(rep.id);
     onNotify('success', 'Image replaced', rep.name);
   };
 
   const handleRemoveImage = (id: string) => {
+    const orig = originalBackupsRef.current[id];
+    if (orig) {
+      URL.revokeObjectURL(orig.previewUrl);
+      delete originalBackupsRef.current[id];
+    }
+    setAppliedIds((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     setImages((prev) => {
       const target = prev.find((i) => i.id === id);
-      if (target) URL.revokeObjectURL(target.previewUrl);
+      if (target) {
+        URL.revokeObjectURL(target.previewUrl);
+        ownedBlobUrlsRef.current.delete(target.previewUrl);
+      }
       const next = prev.filter((i) => i.id !== id);
       if (activeId === id) setActiveId(next[0]?.id ?? null);
       return next;
@@ -196,7 +230,16 @@ export function ImageCropperPage({ onNotify }: ImageCropperPageProps) {
   };
 
   const handleClearAll = () => {
-    images.forEach((img) => URL.revokeObjectURL(img.previewUrl));
+    images.forEach((img) => {
+      URL.revokeObjectURL(img.previewUrl);
+      ownedBlobUrlsRef.current.delete(img.previewUrl);
+    });
+    Object.values(originalBackupsRef.current).forEach((orig) =>
+      URL.revokeObjectURL(orig.previewUrl)
+    );
+    originalBackupsRef.current = {};
+    ownedBlobUrlsRef.current.clear();
+    setAppliedIds({});
     setImages([]);
     setActiveId(null);
     setStatesById({});
@@ -258,6 +301,113 @@ export function ImageCropperPage({ onNotify }: ImageCropperPageProps) {
       return next;
     });
     onNotify('success', `Applied settings to all ${images.length} images`);
+  };
+
+  const handleApplyCrop = async () => {
+    if (!activeImage) return;
+    const st = activeState;
+    const hasChanges =
+      st.crop.top > 0 ||
+      st.crop.right > 0 ||
+      st.crop.bottom > 0 ||
+      st.crop.left > 0 ||
+      st.rotation !== 0 ||
+      (st.straightenAngle || 0) !== 0 ||
+      st.flipH ||
+      st.flipV ||
+      st.brightness !== 100 ||
+      st.contrast !== 100 ||
+      st.saturation !== 100 ||
+      st.grayscale ||
+      Boolean(outWidth) ||
+      Boolean(outHeight);
+
+    if (!hasChanges) {
+      onNotify('info', 'No crop changes to apply', 'Adjust the crop frame or angle first.');
+      return;
+    }
+
+    setIsApplying(true);
+    setError(null);
+    try {
+      // Commit losslessly as PNG so quality is never degraded before final export
+      const res = await renderCroppedImage(activeImage, st, {
+        format: 'image/png',
+        extLabel: 'png',
+        quality: 100,
+        filenameBase: stripExtension(activeImage.name),
+        outWidth: outWidth ? Number(outWidth) : null,
+        outHeight: outHeight ? Number(outHeight) : null,
+        lockAspect,
+      });
+
+      const id = activeImage.id;
+      const oldUrl = activeImage.previewUrl;
+      if (!originalBackupsRef.current[id]) {
+        originalBackupsRef.current[id] = activeImage;
+      } else if (oldUrl !== originalBackupsRef.current[id].previewUrl) {
+        URL.revokeObjectURL(oldUrl);
+        ownedBlobUrlsRef.current.delete(oldUrl);
+      }
+      ownedBlobUrlsRef.current.add(res.url);
+
+      const updated: UploadedImage = {
+        ...activeImage,
+        previewUrl: res.url,
+        width: res.width,
+        height: res.height,
+        size: res.size,
+      };
+
+      setImages((prev) => prev.map((img) => (img.id === id ? updated : img)));
+      setStatesById((prev) => ({ ...prev, [id]: { ...DEFAULT_CROP_STATE } }));
+      setHistoryById((prev) => ({ ...prev, [id]: [] }));
+      setAppliedIds((prev) => ({ ...prev, [id]: true }));
+      setActivePresetId('free');
+      setZoom(1);
+      setOutWidth('');
+      setOutHeight('');
+
+      onNotify(
+        'success',
+        `Crop applied (${res.width}×${res.height} px)`,
+        'Tap Crop & Download whenever you are ready to save.'
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to apply crop.';
+      setError(msg);
+      onNotify('error', 'Crop failed', msg);
+    } finally {
+      setIsApplying(false);
+    }
+  };
+
+  const handleResetActive = () => {
+    if (!activeImage) return;
+    const id = activeImage.id;
+    const orig = originalBackupsRef.current[id];
+    if (orig) {
+      if (activeImage.previewUrl !== orig.previewUrl) {
+        URL.revokeObjectURL(activeImage.previewUrl);
+        ownedBlobUrlsRef.current.delete(activeImage.previewUrl);
+      }
+      delete originalBackupsRef.current[id];
+      setImages((prev) => prev.map((img) => (img.id === id ? orig : img)));
+      setAppliedIds((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      setStatesById((prev) => ({ ...prev, [id]: { ...DEFAULT_CROP_STATE } }));
+      setHistoryById((prev) => ({ ...prev, [id]: [] }));
+      onNotify('info', 'Reset to original image');
+    } else {
+      updateState({ ...DEFAULT_CROP_STATE }, true);
+    }
+    setActivePresetId('free');
+    setZoom(1);
+    setOutWidth('');
+    setOutHeight('');
   };
 
   const handleDownloadCurrent = async () => {
@@ -533,27 +683,22 @@ export function ImageCropperPage({ onNotify }: ImageCropperPageProps) {
                   onChange={(nextAngle) => updateState({ straightenAngle: nextAngle })}
                 />
 
-                {/* Instant Framing Action Row (Reset left • Dimensions center • Crop & Download right) */}
+                {/* Instant Framing Action Row (Reset left • Dimensions center • Apply Crop right — NO auto-download) */}
                 <div className="flex w-full max-w-md items-center justify-between gap-3 pt-1">
                   <button
                     type="button"
-                    onClick={() => {
-                      updateState({ ...DEFAULT_CROP_STATE }, true);
-                      setActivePresetId('free');
-                      setZoom(1);
-                      setOutWidth('');
-                      setOutHeight('');
-                    }}
-                    title="Reset crop & straighten angle"
-                    aria-label="Reset crop & straighten angle"
-                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white/10 text-slate-200 ring-1 ring-white/15 transition hover:bg-white/20 hover:text-white active:scale-95"
+                    onClick={handleResetActive}
+                    disabled={isApplying}
+                    title={appliedIds[activeImage.id] ? 'Restore original image' : 'Reset crop & angle'}
+                    aria-label={appliedIds[activeImage.id] ? 'Restore original image' : 'Reset crop & angle'}
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white/10 text-slate-200 ring-1 ring-white/15 transition hover:bg-white/20 hover:text-white active:scale-95 disabled:opacity-50"
                   >
                     <X className="h-5 w-5" />
                   </button>
 
                   <div className="text-center leading-tight">
                     <span className="block text-[11px] font-semibold tracking-wide text-slate-300 uppercase">
-                      Framing
+                      {appliedIds[activeImage.id] ? 'Crop Applied' : 'Framing'}
                     </span>
                     <span className="font-mono text-xs font-bold text-white">
                       {cropW} × {cropH} px
@@ -562,18 +707,18 @@ export function ImageCropperPage({ onNotify }: ImageCropperPageProps) {
 
                   <button
                     type="button"
-                    onClick={handleDownloadCurrent}
-                    disabled={isExporting}
-                    title="Crop & Download"
-                    aria-label="Crop & Download"
+                    onClick={handleApplyCrop}
+                    disabled={isApplying || isExporting}
+                    title="Apply crop (keeps image open until you click Crop & Download)"
+                    aria-label="Apply crop"
                     className="flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-full bg-indigo-500 px-4 text-xs font-bold text-white shadow-lg shadow-indigo-500/35 ring-1 ring-indigo-300/40 transition hover:bg-indigo-400 active:scale-95 disabled:opacity-60"
                   >
-                    {isExporting ? (
+                    {isApplying ? (
                       <Loader2 className="h-4 w-4 animate-spin" />
                     ) : (
                       <Check className="h-4.5 w-4.5 stroke-[2.5]" />
                     )}
-                    <span className="hidden sm:inline">Save</span>
+                    <span className="hidden sm:inline">Apply</span>
                   </button>
                 </div>
               </div>
@@ -587,16 +732,11 @@ export function ImageCropperPage({ onNotify }: ImageCropperPageProps) {
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => {
-                      updateState({ ...DEFAULT_CROP_STATE }, true);
-                      setActivePresetId('free');
-                      setZoom(1);
-                      setOutWidth('');
-                      setOutHeight('');
-                    }}
-                    className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-100"
+                    onClick={handleResetActive}
+                    disabled={isApplying}
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
                   >
-                    Reset
+                    {appliedIds[activeImage.id] ? 'Reset to Original' : 'Reset'}
                   </button>
                   {images.length > 1 && (
                     <button
@@ -610,7 +750,7 @@ export function ImageCropperPage({ onNotify }: ImageCropperPageProps) {
                   <button
                     type="button"
                     onClick={handleDownloadCurrent}
-                    disabled={isExporting}
+                    disabled={isExporting || isApplying}
                     className="hidden items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:opacity-60 lg:inline-flex"
                   >
                     {isExporting ? (
@@ -952,21 +1092,16 @@ export function ImageCropperPage({ onNotify }: ImageCropperPageProps) {
               <div className="flex shrink-0 items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => {
-                    updateState({ ...DEFAULT_CROP_STATE }, true);
-                    setActivePresetId('free');
-                    setZoom(1);
-                    setOutWidth('');
-                    setOutHeight('');
-                  }}
-                  className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  onClick={handleResetActive}
+                  disabled={isApplying}
+                  className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                 >
                   Reset
                 </button>
                 <button
                   type="button"
                   onClick={handleDownloadCurrent}
-                  disabled={isExporting}
+                  disabled={isExporting || isApplying}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:opacity-60"
                 >
                   {isExporting ? (
