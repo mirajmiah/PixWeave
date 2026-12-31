@@ -33,6 +33,13 @@ export const DEFAULT_CORNERS: DocumentCorners = [
   { x: 0.05, y: 0.95 },
 ];
 
+export const FULL_IMAGE_CORNERS: DocumentCorners = [
+  { x: 0, y: 0 },
+  { x: 1, y: 0 },
+  { x: 1, y: 1 },
+  { x: 0, y: 1 },
+];
+
 export const DEFAULT_SCAN_ADJUSTMENTS: ScanAdjustments = {
   brightness: 0,
   contrast: 15,
@@ -328,13 +335,15 @@ export async function renderScannedPage(
   srcCanvas.width = 0;
   srcCanvas.height = 0;
 
-  // Convert normalized corners to pixel coordinates
+  // Convert normalized corners to exact pixel coordinates (0..sw-1, 0..sh-1)
   const [tl, tr, br, bl] = corners;
+  const maxX = Math.max(1, sw - 1);
+  const maxY = Math.max(1, sh - 1);
   const srcPts: [number, number][] = [
-    [tl.x * sw, tl.y * sh],
-    [tr.x * sw, tr.y * sh],
-    [br.x * sw, br.y * sh],
-    [bl.x * sw, bl.y * sh],
+    [tl.x * maxX, tl.y * maxY],
+    [tr.x * maxX, tr.y * maxY],
+    [br.x * maxX, br.y * maxY],
+    [bl.x * maxX, bl.y * maxY],
   ];
 
   // Determine natural output rectangle dimensions from average edge lengths
@@ -375,16 +384,18 @@ export async function renderScannedPage(
       const v = (H[3] * x + H[4] * y + H[5]) / denom;
 
       const di = (y * outW + x) * 4;
-      if (u >= 0 && u < sw - 1 && v >= 0 && v < sh - 1) {
+      if (u >= 0 && u <= sw - 1 && v >= 0 && v <= sh - 1) {
         const u0 = Math.floor(u);
         const v0 = Math.floor(v);
+        const u1 = Math.min(sw - 1, u0 + 1);
+        const v1 = Math.min(sh - 1, v0 + 1);
         const du = u - u0;
         const dv = v - v0;
 
         const i00 = (v0 * sw + u0) * 4;
-        const i10 = i00 + 4;
-        const i01 = i00 + sw * 4;
-        const i11 = i01 + 4;
+        const i10 = (v0 * sw + u1) * 4;
+        const i01 = (v1 * sw + u0) * 4;
+        const i11 = (v1 * sw + u1) * 4;
 
         for (let c = 0; c < 3; c++) {
           const val =

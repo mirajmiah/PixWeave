@@ -17,6 +17,7 @@ import {
   Sparkles,
   CheckCircle2,
   Eye,
+  Maximize2,
 } from 'lucide-react';
 import { ImageRotation } from '../types/image';
 import { validateAndLoadImages } from '../utils/imageUtils';
@@ -28,6 +29,7 @@ import {
 import {
   DEFAULT_CORNERS,
   DEFAULT_SCAN_ADJUSTMENTS,
+  FULL_IMAGE_CORNERS,
   DocumentCorners,
   QuadPoint,
   SCAN_FILTER_OPTIONS,
@@ -277,6 +279,26 @@ export function DocumentScannerPage({ onNotify }: ScannerPageProps) {
     if (!activePage) return;
     updateActivePage({ corners: DEFAULT_CORNERS }, true);
   };
+
+  const handleSelectFullImage = () => {
+    if (!activePage) return;
+    updateActivePage(
+      {
+        corners: FULL_IMAGE_CORNERS.map((p) => ({ ...p })) as DocumentCorners,
+      },
+      true
+    );
+    onNotify('success', 'Full image selected');
+  };
+
+  const isFullImageSelected = Boolean(
+    activePage &&
+      activePage.corners.every(
+        (pt, idx) =>
+          Math.abs(pt.x - FULL_IMAGE_CORNERS[idx].x) < 0.005 &&
+          Math.abs(pt.y - FULL_IMAGE_CORNERS[idx].y) < 0.005
+      )
+  );
 
   // Drag corner pointer handling
   const handleCornerPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -796,7 +818,24 @@ export function DocumentScannerPage({ onNotify }: ScannerPageProps) {
               {/* Filters */}
               {activePage && (
                 <div className="space-y-3">
-                  <h2 className="text-sm font-bold text-slate-900">1. Scan Filter</h2>
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-sm font-bold text-slate-900">1. Scan Filter</h2>
+                  </div>
+
+                  {/* Quick Crop Selection: Fit to Full Image */}
+                  <button
+                    type="button"
+                    onClick={handleSelectFullImage}
+                    className={`inline-flex w-full items-center justify-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                      isFullImageSelected
+                        ? 'border-indigo-500 bg-indigo-50 text-indigo-700 ring-1 ring-indigo-500'
+                        : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300 hover:bg-indigo-50/40'
+                    }`}
+                  >
+                    <Maximize2 className="h-3.5 w-3.5" />
+                    Fit to Full Image
+                  </button>
+
                   <div className="grid grid-cols-2 gap-2">
                     {SCAN_FILTER_OPTIONS.map((f) => (
                       <button
