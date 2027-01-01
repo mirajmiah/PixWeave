@@ -259,7 +259,13 @@ export function EditPdfPage({ onNotify }: EditPdfPageProps) {
         task = pdfjsLib.getDocument({ data: srcBytes.slice() });
         const jsDoc = await task.promise;
         const jsPage = await jsDoc.getPage(page.srcPageIndex + 1);
-        const res = await detectPageElements(jsPage, page.id, page.rotation);
+        const res = await detectPageElements(
+          jsPage,
+          page.id,
+          page.rotation,
+          srcBytes,
+          page.srcPageIndex
+        );
 
         setElements((prev) => {
           // Avoid duplicate injection if already analyzed
@@ -363,7 +369,7 @@ export function EditPdfPage({ onNotify }: EditPdfPageProps) {
         const firstTask = pdfjsLib.getDocument({ data: bytes.slice() });
         const firstJsDoc = await firstTask.promise;
         const firstJsPage = await firstJsDoc.getPage(1);
-        const firstDetect = await detectPageElements(firstJsPage, loadedPages[0].id, 0);
+        const firstDetect = await detectPageElements(firstJsPage, loadedPages[0].id, 0, bytes, 0);
         if (typeof firstTask.destroy === 'function') await firstTask.destroy().catch(() => {});
 
         loadedPages[0] = {
@@ -904,12 +910,13 @@ export function EditPdfPage({ onNotify }: EditPdfPageProps) {
     }
   };
 
-  const handleAddStamp = (label: string) => {
+  const handleAddStamp = (label: string, chosenColor?: string) => {
     if (!activePage) return;
     pushHistory();
     const id = createId();
     const color =
-      label === 'APPROVED' ? '#16a34a' : label === 'REJECTED' ? '#dc2626' : '#4f46e5';
+      chosenColor ??
+      (label === 'APPROVED' ? '#16a34a' : label === 'REJECTED' ? '#dc2626' : '#4f46e5');
     setElements((prev) => [
       ...prev,
       {

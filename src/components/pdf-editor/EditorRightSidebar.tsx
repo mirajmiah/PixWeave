@@ -177,15 +177,31 @@ export function EditorRightSidebar({
           <p className="text-[10px] font-bold tracking-wider text-slate-400 uppercase">
             Defaults for New Items
           </p>
-          <label className="block space-y-1">
-            <span className="font-semibold text-slate-600">Color</span>
+          <div className="space-y-1.5">
+            <span className="block font-semibold text-slate-600">Color</span>
+            <div className="flex items-center gap-1.5">
+              {['#000000', '#ffffff', '#334155', '#dc2626', '#16a34a', '#1d4ed8', '#4f46e5', '#d97706'].map((sw) => (
+                <button
+                  key={sw}
+                  type="button"
+                  onClick={() => onChangeDefaults({ color: sw })}
+                  title={sw === '#000000' ? 'Black' : sw === '#ffffff' ? 'White' : sw}
+                  className={`h-5 w-5 rounded-full border transition ${
+                    defaultColor.toLowerCase() === sw
+                      ? 'scale-110 border-indigo-500 ring-2 ring-indigo-300'
+                      : 'border-slate-400'
+                  }`}
+                  style={{ backgroundColor: sw }}
+                />
+              ))}
+            </div>
             <input
               type="color"
               value={defaultColor}
               onChange={(e) => onChangeDefaults({ color: e.target.value })}
               className="h-8 w-full cursor-pointer rounded-lg border border-slate-300"
             />
-          </label>
+          </div>
           <label className="block space-y-1">
             <span className="font-semibold text-slate-600">Font Family</span>
             <select
@@ -258,7 +274,9 @@ export function EditorRightSidebar({
             {single.source === 'ocr'
               ? `OCR Text • ${single.ocrConfidence ?? 0}% confidence`
               : single.source === 'native'
-                ? 'Detected from PDF'
+                ? single.kind === 'text' && single.original?.fontName
+                  ? `Detected: ${single.original.fontName} • ${single.fontSize ?? 12}pt`
+                  : 'Detected from PDF'
                 : 'Added item'}
           </p>
         </div>
@@ -381,15 +399,41 @@ export function EditorRightSidebar({
             </>
           )}
 
-          <label className="block space-y-1">
-            <span className="font-semibold text-slate-600">Color</span>
+          <div className="space-y-1.5">
+            <span className="block font-semibold text-slate-600">Color</span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[
+                { hex: '#000000', label: 'Black' },
+                { hex: '#ffffff', label: 'White' },
+                { hex: '#334155', label: 'Slate' },
+                { hex: '#dc2626', label: 'Red' },
+                { hex: '#16a34a', label: 'Green' },
+                { hex: '#1d4ed8', label: 'Blue' },
+                { hex: '#4f46e5', label: 'Indigo' },
+                { hex: '#d97706', label: 'Amber' },
+              ].map((sw) => (
+                <button
+                  key={sw.hex}
+                  type="button"
+                  onClick={() => patchEl({ color: sw.hex })}
+                  title={sw.label}
+                  aria-label={`Color ${sw.label}`}
+                  className={`h-5 w-5 rounded-full border transition ${
+                    single.color.toLowerCase() === sw.hex
+                      ? 'scale-110 border-indigo-500 ring-2 ring-indigo-300'
+                      : 'border-slate-400'
+                  }`}
+                  style={{ backgroundColor: sw.hex }}
+                />
+              ))}
+            </div>
             <input
               type="color"
               value={single.color}
               onChange={(e) => patchEl({ color: e.target.value }, false)}
               className="h-8 w-full cursor-pointer rounded-lg border border-slate-300"
             />
-          </label>
+          </div>
         </div>
       )}
 

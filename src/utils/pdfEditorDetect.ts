@@ -1,4 +1,5 @@
 import * as pdfjsLib from 'pdfjs-dist';
+import { PDFDict, PDFDocument, PDFName, PDFRef } from 'pdf-lib';
 import {
   DetectedAnnotation,
   EditorElement,
@@ -88,29 +89,60 @@ function parseOpColor(fn: number, args: unknown[]): string | null {
   return null;
 }
 
-function mapPdfFont(rawFontName: string): {
+function cleanPdfFontName(raw: string): string {
+  return (raw || '').replace(/^[A-Z]{6}\+/, '').replace(/^[a-z]{6}\+/, '').trim();
+}
+
+function mapPdfFont(
+  rawFontName: string,
+  fallbackCssFamily: string = '',
+  forceBold = false,
+  forceItalic = false
+): {
   family: EditorFontFamily;
   bold: boolean;
   italic: boolean;
   substituted: boolean;
 } {
-  const f = rawFontName.toLowerCase();
-  const bold = /bold|black|heavy|demi|semibold|medi/.test(f);
-  const italic = /italic|oblique|slant/.test(f);
+  const cleaned = cleanPdfFontName(rawFontName);
+  const f = `${cleaned} ${fallbackCssFamily}`.toLowerCase();
+
+  // Bold detection: common PDF font weight markers + synthetic renderMode===2
+  const bold =
+    forceBold ||
+    /(^|[\s\-_,+])(bold|bd|black|heavy|demi|semibold|extrabold|ultrabold|medium|b|bi|psb|ps-b|ps-bi|bditalic|boldit)([\s\-_,+]|$)/i.test(
+      f
+    ) ||
+    /bold|black|heavy|demi|semibold|extrabold|ultrabold/.test(f);
+
+  // Italic detection: font name tokens + matrix skew
+  const italic =
+    forceItalic ||
+    /(^|[\s\-_,+])(italic|oblique|slant|it|bi|psi|ps-i|ps-bi|ital)([\s\-_,+]|$)/i.test(f) ||
+    /italic|oblique|slant/.test(f);
 
   let family: EditorFontFamily = 'Helvetica';
-  if (/times|georgia|garamond|cambria|palatino|serif|minion|bookman|century/.test(f)) {
-    family = 'TimesRoman';
-  } else if (/courier|mono|consolas|menlo|fixed|lucida\s*console|source\s*code/.test(f)) {
+  if (
+    /courier|mono|consolas|menlo|monaco|fira\s*code|source\s*code|jetbrains|roboto\s*mono|liberation\s*mono|dejavu\s*sans\s*mono|lucida\s*console|fixed/.test(
+      f
+    )
+  ) {
     family = 'Courier';
+  } else if (
+    /times|georgia|garamond|cambria|palatino|minion|bookman|century|baskerville|liberation\s*serif|noto\s*serif|dejavu\s*serif|merri|lora|playfair|serif/.test(
+      f
+    ) &&
+    !/sans-serif/.test(f)
+  ) {
+    family = 'TimesRoman';
   }
 
   // Only exact built-in standard PDF families count as non-substituted
-  const isStandard = /^(helvetica|times(-roman)?|courier)(-(bold|italic|oblique|boldoblique|bolditalic))?$/.test(
-    rawFontName.toLowerCase().replace(/^[a-z]{6}\+/, '')
+  const isStandard = /^(helvetica|times(-roman)?|courier)(-(bold|italic|oblique|boldoblique|bolditalic))?$/i.test(
+    cleaned
   );
 
-  return { family, bold, italic, substituted: !isStandard && rawFontName.length > 0 };
+  return { family, bold, italic, substituted: !isStandard && cleaned.length > 0 };
 }
 
 function clusterValues(vals: number[], tol: number): number[] {
@@ -307,10 +339,49 @@ interface RawTextColorMark {
  * text lines/headings/paragraphs/headers/footers, embedded images, vector shapes,
  * grid tables, links/annotations, and scanned-page detection.
  */
+/**
+ * Reads exact PDF /BaseFont names from /Resources/Font via pdf-lib because
+ * pdfjs-dist v6 anonymizes font objects behind internal keys like `g_d0_f1`.
+ */
+async function extractPageBaseFonts(
+  srcBytes?: Uint8Array,
+  srcPageIndex?: number
+): Promise<Map<string, string>> {
+  const map = new Map<string, string>();
+  if (!srcBytes || srcPageIndex === undefined || srcPageIndex < 0) return map;
+  try {
+    const doc = await PDFDocument.load(srcBytes, { ignoreEncryption: true });
+    if (srcPageIndex >= doc.getPageCount()) return map;
+    const page = doc.getPage(srcPageIndex);
+    const res = page.node.Resources();
+    if (!res) return map;
+    const fontEntry = res.get(PDFName.of('Font'));
+    if (!fontEntry) return map;
+    const fontDict = fontEntry instanceof PDFRef ? doc.context.lookup(fontEntry) : fontEntry;
+    if (!(fontDict instanceof PDFDict)) return map;
+
+    for (const [k, v] of fontDict.entries()) {
+      const fObj = v instanceof PDFRef ? doc.context.lookup(v) : v;
+      if (!(fObj instanceof PDFDict)) continue;
+      const baseFontObj = fObj.get(PDFName.of('BaseFont'));
+      if (baseFontObj instanceof PDFName) {
+        const cleaned = cleanPdfFontName(baseFontObj.decodeText());
+        const key = k.decodeText();
+        map.set(key.toLowerCase(), cleaned);
+      }
+    }
+  } catch {
+    // Graceful fallback if encrypted or unreadable
+  }
+  return map;
+}
+
 export async function detectPageElements(
   page: PdfJsPage,
   pageId: string,
-  rotation: number = 0
+  rotation: number = 0,
+  srcBytes?: Uint8Array,
+  srcPageIndex?: number
 ): Promise<PageDetectionResult> {
   const ops = pdfjsLib.OPS;
   const vp1 = page.getViewport({ scale: 1, rotation });
@@ -352,12 +423,13 @@ export async function detectPageElements(
     };
   };
 
-  // 1. Walk operator list for images, vector shapes, lines, and text colors
+  // 1. Walk operator list for images, vector shapes, lines, text colors, and synthetic bold fonts
   const rawImages: RawImageBox[] = [];
   const rawRects: RawRect[] = [];
   const hLines: RawSegment[] = [];
   const vLines: RawSegment[] = [];
   const textColorMarks: RawTextColorMark[] = [];
+  const fakeBoldFonts = new Set<string>();
 
   try {
     const opList = await page.getOperatorList();
@@ -379,6 +451,8 @@ export async function detectPageElements(
     let tm = [1, 0, 0, 1, 0, 0];
     let tlm = [1, 0, 0, 1, 0, 0];
     let leading = 0;
+    let curFontId = '';
+    let curRenderMode = 0;
 
     const recordSegment = (p1: [number, number], p2: [number, number]) => {
       const dx = Math.abs(p2[0] - p1[0]);
@@ -510,6 +584,14 @@ export async function detectPageElements(
         continue;
       }
 
+      if (fn === ops.setFont && Array.isArray(args) && args.length >= 1) {
+        curFontId = String(args[0] || '');
+        continue;
+      }
+      if (fn === ops.setTextRenderingMode && Array.isArray(args) && args.length >= 1) {
+        curRenderMode = Number(args[0]) || 0;
+        continue;
+      }
       if (fn === ops.beginText) {
         inText = true;
         tm = [1, 0, 0, 1, 0, 0];
@@ -543,6 +625,9 @@ export async function detectPageElements(
           fn === ops.nextLineShowText ||
           fn === ops.nextLineSetSpacingShowText
         ) {
+          if (curFontId && curRenderMode === 2) {
+            fakeBoldFonts.add(curFontId);
+          }
           const full = multiplyMat(state.ctm, tm);
           textColorMarks.push({ pdfX: full[4], pdfY: full[5], color: state.fillColor });
           continue;
@@ -749,6 +834,9 @@ export async function detectPageElements(
     pdfH: number;
     fontSize: number;
     fontName: string;
+    fallbackFamily: string;
+    isFakeBold: boolean;
+    isSkewItalic: boolean;
     color: string;
   }
 
@@ -756,8 +844,14 @@ export async function detectPageElements(
   let totalTextChars = 0;
 
   try {
+    const baseFontMap = await extractPageBaseFonts(srcBytes, srcPageIndex);
     const tc = await page.getTextContent();
     const styles = tc.styles as Record<string, { fontFamily?: string } | undefined>;
+    const commonObjs = page.commonObjs as {
+      has?: (k: string) => boolean;
+      get: (k: string) => { name?: string } | undefined;
+    };
+
     for (const item of tc.items) {
       if (!('str' in item)) continue;
       const str = item.str;
@@ -769,7 +863,29 @@ export async function detectPageElements(
       const pdfW = Math.max(fontSize * 0.35, item.width || 0);
       const pdfH = Math.max(fontSize * 1.15, item.height || fontSize * 1.15);
       const styleInfo = styles?.[item.fontName];
-      const rawFont = item.fontName || styleInfo?.fontFamily || '';
+
+      // 1) Try pdf-lib exact /BaseFont map via PDF.js key (e.g. `g_d0_f1` -> `f1`)
+      let realFontName = '';
+      if (item.fontName && baseFontMap.size > 0) {
+        const lowerKey = item.fontName.toLowerCase();
+        const suffixKey = lowerKey.replace(/^g_d\d+_/, '');
+        realFontName = baseFontMap.get(lowerKey) || baseFontMap.get(suffixKey) || '';
+      }
+      // 2) Try PDF.js commonObjs font object name
+      if (!realFontName && item.fontName) {
+        try {
+          if (commonObjs.has?.(item.fontName)) {
+            const fontObj = commonObjs.get(item.fontName);
+            if (fontObj?.name) realFontName = cleanPdfFontName(fontObj.name);
+          }
+        } catch {
+          realFontName = '';
+        }
+      }
+      // 3) Fallback to style family / raw key
+      const resolvedFontName =
+        realFontName || cleanPdfFontName(styleInfo?.fontFamily || item.fontName || '');
+      const isSkewItalic = Math.abs(t[2]) > Math.abs(t[0]) * 0.08;
 
       // Closest text color mark near (t[4], t[5])
       let color = '#0f172a';
@@ -789,7 +905,10 @@ export async function detectPageElements(
         pdfW,
         pdfH,
         fontSize,
-        fontName: styleInfo?.fontFamily || rawFont,
+        fontName: resolvedFontName,
+        fallbackFamily: styleInfo?.fontFamily || '',
+        isFakeBold: fakeBoldFonts.has(item.fontName),
+        isSkewItalic,
         color,
       });
     }
@@ -853,7 +972,12 @@ export async function detectPageElements(
     const norm = toNormRect(pdfMinX, pdfMinY, pdfMaxX, pdfMaxY);
 
     const lead = line.chunks[0];
-    const mapped = mapPdfFont(lead.fontName);
+    const mapped = mapPdfFont(
+      lead.fontName,
+      lead.fallbackFamily,
+      lead.isFakeBold,
+      lead.isSkewItalic
+    );
 
     let role: TextRole = 'paragraph';
     const trimmed = text.trim();

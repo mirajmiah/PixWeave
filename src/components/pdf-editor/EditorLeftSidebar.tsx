@@ -50,7 +50,7 @@ interface EditorLeftSidebarProps {
   tool: EditorTool;
   onSelectTool: (t: EditorTool) => void;
   onTriggerAddImage: () => void;
-  onTriggerAddStamp: (label: string) => void;
+  onTriggerAddStamp: (label: string, color?: string) => void;
   onOpenSignature: () => void;
   onAddBlankPage: () => void;
   onTriggerMergePdf: () => void;
@@ -129,6 +129,7 @@ export function EditorLeftSidebar({
 }: EditorLeftSidebarProps) {
   const [showShapes, setShowShapes] = useState(false);
   const [showStamps, setShowStamps] = useState(false);
+  const [stampColor, setStampColor] = useState<string>('#000000');
 
   const visibleLayers = [...pageElements].filter((e) => !e.deleted).reverse();
 
@@ -280,20 +281,54 @@ export function EditorLeftSidebar({
                 </div>
               </button>
               {showStamps && (
-                <div className="grid grid-cols-2 gap-1 rounded-xl border border-slate-200 bg-slate-50 p-1.5">
-                  {STAMPS.map((s) => (
-                    <button
-                      key={s}
-                      type="button"
-                      onClick={() => {
-                        onTriggerAddStamp(s);
-                        setShowStamps(false);
-                      }}
-                      className="rounded-lg bg-white px-2 py-1.5 text-[10px] font-bold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700"
-                    >
-                      {s}
-                    </button>
-                  ))}
+                <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-2">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[10px] font-semibold text-slate-600">Stamp Color</span>
+                    <div className="flex items-center gap-1">
+                      {[
+                        { hex: '#000000', name: 'Black' },
+                        { hex: '#ffffff', name: 'White' },
+                        { hex: '#16a34a', name: 'Green' },
+                        { hex: '#dc2626', name: 'Red' },
+                        { hex: '#1d4ed8', name: 'Blue' },
+                        { hex: '#4f46e5', name: 'Indigo' },
+                      ].map((sw) => (
+                        <button
+                          key={sw.hex}
+                          type="button"
+                          onClick={() => setStampColor(sw.hex)}
+                          title={sw.name}
+                          aria-label={`Stamp color ${sw.name}`}
+                          className={`h-4.5 w-4.5 rounded-full border transition ${
+                            stampColor === sw.hex
+                              ? 'scale-110 border-indigo-500 ring-2 ring-indigo-300'
+                              : 'border-slate-400'
+                          }`}
+                          style={{ backgroundColor: sw.hex }}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1">
+                    {STAMPS.map((s) => (
+                      <button
+                        key={s}
+                        type="button"
+                        onClick={() => {
+                          onTriggerAddStamp(s, stampColor);
+                          setShowStamps(false);
+                        }}
+                        className={`rounded-lg border px-2 py-1.5 text-[10px] font-bold transition ${
+                          stampColor === '#ffffff'
+                            ? 'border-slate-700 bg-slate-800 text-white hover:bg-slate-700'
+                            : 'paper-white border-slate-200 bg-white hover:bg-indigo-50'
+                        }`}
+                        style={{ color: stampColor }}
+                      >
+                        {s}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
               {renderToolBtn('signature', 'Signature', 'Draw or type your signature', PenLine, onOpenSignature, false)}
