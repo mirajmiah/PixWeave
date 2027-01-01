@@ -437,6 +437,50 @@ export function EditPdfPage({ onNotify }: EditPdfPageProps) {
     }
   };
 
+  const handleClearOcr = useCallback(() => {
+    if (!activePage) return;
+    pushHistory();
+    setElements((prev) => prev.filter((e) => !(e.pageId === activePage.id && e.source === 'ocr')));
+    setPages((prev) =>
+      prev.map((p) =>
+        p.id === activePage.id
+          ? { ...p, ocrDone: false, ocrLanguage: undefined, ocrConfidence: undefined }
+          : p
+      )
+    );
+    setSelectedIds([]);
+    onNotify('info', 'OCR overlay cleared', 'Only native PDF elements remain on this page.');
+  }, [activePage, pushHistory, onNotify]);
+
+  const handleEraseArea = useCallback(
+    (x: number, y: number, w: number, h: number, bgHex: string) => {
+      if (!activePage) return;
+      pushHistory();
+      const id = createId();
+      setElements((prev) => [
+        ...prev,
+        {
+          id,
+          pageId: activePage.id,
+          kind: 'rect',
+          source: 'user',
+          label: 'Erased Spot',
+          x,
+          y,
+          w,
+          h,
+          color: bgHex,
+          fillColor: bgHex,
+          strokeColor: 'transparent',
+          strokeWidth: 0,
+          opacity: 1,
+        },
+      ]);
+      onNotify('success', 'Area erased', 'Drag another spot or press Ctrl+Z to undo.');
+    },
+    [activePage, pushHistory, onNotify]
+  );
+
   const handleRunOcr = useCallback(async () => {
     if (!activePage || activePage.sourceId === 'blank') return;
     const src = sources[activePage.sourceId];
@@ -1156,6 +1200,7 @@ export function EditPdfPage({ onNotify }: EditPdfPageProps) {
     onAddBlankPage: handleAddBlankPage,
     onTriggerMergePdf: () => mergePdfInputRef.current?.click(),
     onRunOcr: () => void handleRunOcr(),
+    onClearOcr: handleClearOcr,
     ocrLang,
     onChangeOcrLang: setOcrLang,
     isOcrRunning,
@@ -1486,6 +1531,7 @@ export function EditPdfPage({ onNotify }: EditPdfPageProps) {
                 onBeforeMutate={pushHistory}
                 onCreateElementAt={handleCreateElementAt}
                 onDeleteElement={(id) => handleDeleteIds([id])}
+                onEraseArea={handleEraseArea}
                 onBeginDrawPoint={handleBeginDrawPoint}
                 onAppendDrawPoint={handleAppendDrawPoint}
                 onSelectTool={setTool}

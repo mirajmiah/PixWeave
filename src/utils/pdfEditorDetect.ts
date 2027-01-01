@@ -816,8 +816,8 @@ export async function detectPageElements(
     if (prev && Math.abs(prev.pdfY - ch.pdfY) <= Math.max(2.8, Math.min(prev.fontSize, ch.fontSize) * 0.45)) {
       const lastChunk = prev.chunks[prev.chunks.length - 1];
       const gap = ch.pdfX - (lastChunk.pdfX + lastChunk.pdfW);
-      // Split distinct columns / table cells when horizontal gap exceeds 1.8x font size
-      if (gap > Math.max(14, ch.fontSize * 1.8)) {
+      // Split distinct columns / table cells when horizontal gap exceeds 1.35x font size
+      if (gap > Math.max(10, ch.fontSize * 1.35)) {
         lines.push({ chunks: [ch], pdfY: ch.pdfY, fontSize: ch.fontSize });
       } else {
         prev.chunks.push(ch);
@@ -1188,59 +1188,126 @@ export async function runPageOcr(
     for (const block of blocks) {
       for (const para of block.paragraphs ?? []) {
         for (const line of para.lines ?? []) {
-          const text = (line.text || '').replace(/\r?\n/g, ' ').trim();
-          if (!text) continue;
-          const bb = line.bbox;
-          const nx = clamp01(bb.x0 / canvas.width);
-          const ny = clamp01(bb.y0 / canvas.height);
-          const nw = clamp01((bb.x1 - bb.x0) / canvas.width);
-          const nh = clamp01((bb.y1 - bb.y0) / canvas.height);
-          if (nw < 0.008 || nh < 0.006) continue;
+          // Split multi-column Tesseract lines using word gaps so columns NEVER merge into one full-row box
+          interface OcrWord {
+            text?: string;
+            confidence?: number;
+            bbox: { x0: number; y0: number; x1: number; y1: number };
+          }
+          const rawWords = ((line as { words?: OcrWord[] }).words ?? []).filter(
+            (w) => (w.text || '').trim().length > 0 && w.bbox
+          );
 
-          const conf = Math.round(line.confidence ?? 0);
-          confs.push(conf);
-          const bgSampleHex = sampleEdgeBgColor(ctx, canvas.width, canvas.height, nx, ny, nw, nh);
-          const estFontPt = Math.max(7, Math.min(48, Math.round(nh * vp1.height * 0.8 * 10) / 10));
+          interface OcrSegment {
+            text: string;
+            x0: number;
+            y0: number;
+            x1: number;
+            y1: number;
+            conf: number;
+          }
 
-          out.push({
-            id: createId(),
-            pageId,
-            kind: 'text',
-            source: 'ocr',
-            label: `OCR: ${truncateLabel(text, 22)}`,
-            textRole: estFontPt >= 16 ? 'heading' : 'line',
-            ocrConfidence: conf,
-            x: nx,
-            y: ny,
-            w: Math.max(0.03, nw + 0.01),
-            h: Math.max(0.016, nh),
-            rotation: 0,
-            opacity: 1,
-            text,
-            color: '#0f172a',
-            fontSize: estFontPt,
-            fontFamily: 'Helvetica',
-            bold: false,
-            italic: false,
-            underline: false,
-            align: 'left',
-            lineHeight: 1.2,
-            letterSpacing: 0,
-            original: {
+          const segments: OcrSegment[] = [];
+          if (rawWords.length > 0) {
+            const sortedWords = [...rawWords].sort((a, b) => a.bbox.x0 - b.bbox.x0);
+            const heights = sortedWords.map((w) => Math.max(6, w.bbox.y1 - w.bbox.y0)).sort((a, b) => a - b);
+            const medH = heights[Math.floor(heights.length / 2)] || 14;
+            const colGap = Math.max(18, medH * 1.45);
+
+            let group: OcrWord[] = [sortedWords[0]];
+            const flushGroup = () => {
+              const gText = group.map((w) => (w.text || '').trim()).filter(Boolean).join(' ');
+              if (!gText) return;
+              const x0 = Math.min(...group.map((w) => w.bbox.x0));
+              const y0 = Math.min(...group.map((w) => w.bbox.y0));
+              const x1 = Math.max(...group.map((w) => w.bbox.x1));
+              const y1 = Math.max(...group.map((w) => w.bbox.y1));
+              const gConf = Math.round(
+                group.reduce((sum, w) => sum + (w.confidence ?? line.confidence ?? 0), 0) / group.length
+              );
+              segments.push({ text: gText, x0, y0, x1, y1, conf: gConf });
+            };
+
+            for (let wi = 1; wi < sortedWords.length; wi++) {
+              const prevW = group[group.length - 1];
+              const curW = sortedWords[wi];
+              const gap = curW.bbox.x0 - prevW.bbox.x1;
+              if (gap > colGap) {
+                flushGroup();
+                group = [curW];
+              } else {
+                group.push(curW);
+              }
+            }
+            flushGroup();
+          } else {
+            const text = (line.text || '').replace(/\r?\n/g, ' ').trim();
+            if (text) {
+              segments.push({
+                text,
+                x0: line.bbox.x0,
+                y0: line.bbox.y0,
+                x1: line.bbox.x1,
+                y1: line.bbox.y1,
+                conf: Math.round(line.confidence ?? 0),
+              });
+            }
+          }
+
+          for (const seg of segments) {
+            const text = seg.text;
+            if (!text) continue;
+            const nx = clamp01(seg.x0 / canvas.width);
+            const ny = clamp01(seg.y0 / canvas.height);
+            const nw = clamp01((seg.x1 - seg.x0) / canvas.width);
+            const nh = clamp01((seg.y1 - seg.y0) / canvas.height);
+            if (nw < 0.008 || nh < 0.006) continue;
+
+            const conf = seg.conf;
+            confs.push(conf);
+            const bgSampleHex = sampleEdgeBgColor(ctx, canvas.width, canvas.height, nx, ny, nw, nh);
+            const estFontPt = Math.max(7, Math.min(48, Math.round(nh * vp1.height * 0.8 * 10) / 10));
+
+            out.push({
+              id: createId(),
+              pageId,
+              kind: 'text',
+              source: 'ocr',
+              label: `OCR: ${truncateLabel(text, 22)}`,
+              textRole: estFontPt >= 16 ? 'heading' : 'line',
+              ocrConfidence: conf,
               x: nx,
               y: ny,
-              w: nw,
-              h: nh,
-              pdfX: nx * vp1.width,
-              pdfY: (1 - ny - nh) * vp1.height,
-              pdfW: nw * vp1.width,
-              pdfH: nh * vp1.height,
+              w: Math.max(0.025, nw + 0.005),
+              h: Math.max(0.015, nh),
+              rotation: 0,
+              opacity: 1,
               text,
-              fontSubstituted: true,
-              origColor: '#0f172a',
-              bgSampleHex,
-            },
-          });
+              color: '#0f172a',
+              fontSize: estFontPt,
+              fontFamily: 'Helvetica',
+              bold: false,
+              italic: false,
+              underline: false,
+              align: 'left',
+              lineHeight: 1.2,
+              letterSpacing: 0,
+              original: {
+                x: nx,
+                y: ny,
+                w: nw,
+                h: nh,
+                pdfX: nx * vp1.width,
+                pdfY: (1 - ny - nh) * vp1.height,
+                pdfW: nw * vp1.width,
+                pdfH: nh * vp1.height,
+                text,
+                fontSubstituted: true,
+                origColor: '#0f172a',
+                bgSampleHex,
+              },
+            });
+          }
         }
       }
     }

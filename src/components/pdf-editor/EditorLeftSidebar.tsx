@@ -55,6 +55,7 @@ interface EditorLeftSidebarProps {
   onAddBlankPage: () => void;
   onTriggerMergePdf: () => void;
   onRunOcr: () => void;
+  onClearOcr?: () => void;
   ocrLang: string;
   onChangeOcrLang: (lang: string) => void;
   isOcrRunning: boolean;
@@ -102,6 +103,7 @@ export function EditorLeftSidebar({
   onAddBlankPage,
   onTriggerMergePdf,
   onRunOcr,
+  onClearOcr,
   ocrLang,
   onChangeOcrLang,
   isOcrRunning,
@@ -297,19 +299,33 @@ export function EditorLeftSidebar({
               {renderToolBtn('signature', 'Signature', 'Draw or type your signature', PenLine, onOpenSignature, false)}
             </div>
 
-            {/* Scanned OCR Card */}
-            <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-2.5">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-amber-900">
-                <ScanText className="h-4 w-4 text-amber-700" />
+            {/* Scanned OCR Card (prominent only for scanned pages; quiet + Clear option for native PDFs) */}
+            <div
+              className={`space-y-2 rounded-xl border p-2.5 ${
+                activePage?.isScanned
+                  ? 'border-amber-200 bg-amber-50'
+                  : 'border-slate-200 bg-slate-50'
+              }`}
+            >
+              <div
+                className={`flex items-center gap-1.5 text-xs font-bold ${
+                  activePage?.isScanned ? 'text-amber-900' : 'text-slate-700'
+                }`}
+              >
+                <ScanText
+                  className={`h-4 w-4 ${activePage?.isScanned ? 'text-amber-700' : 'text-slate-500'}`}
+                />
                 Scanned PDF (OCR)
               </div>
-              <p className="text-[10px] text-amber-800">
-                Recognize text from scanned pages so you can edit it directly.
+              <p className={`text-[10px] ${activePage?.isScanned ? 'text-amber-800' : 'text-slate-500'}`}>
+                {activePage?.isScanned
+                  ? 'Scanned page detected — recognize text so you can edit it.'
+                  : 'This page already has editable PDF text. Only use OCR for scanned images.'}
               </p>
               <select
                 value={ocrLang}
                 onChange={(e) => onChangeOcrLang(e.target.value)}
-                className="w-full rounded-lg border border-amber-300 bg-white px-2 py-1.5 text-[11px] outline-none"
+                className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-[11px] outline-none"
               >
                 {OCR_LANGUAGES.map((l) => (
                   <option key={l.code} value={l.code}>
@@ -321,7 +337,11 @@ export function EditorLeftSidebar({
                 type="button"
                 onClick={onRunOcr}
                 disabled={isOcrRunning || !activePage}
-                className="w-full rounded-lg bg-amber-600 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-60"
+                className={`w-full rounded-lg py-1.5 text-xs font-semibold text-white disabled:opacity-60 ${
+                  activePage?.isScanned
+                    ? 'bg-amber-600 hover:bg-amber-700'
+                    : 'bg-slate-700 hover:bg-slate-800'
+                }`}
               >
                 {isOcrRunning
                   ? `${ocrProgress?.pct ?? 0}% ${ocrProgress?.status ?? 'Working…'}`
@@ -329,6 +349,15 @@ export function EditorLeftSidebar({
                     ? 'Re-run OCR on Page'
                     : 'Run OCR on This Page'}
               </button>
+              {activePage?.ocrDone && onClearOcr && (
+                <button
+                  type="button"
+                  onClick={onClearOcr}
+                  className="w-full rounded-lg border border-rose-200 bg-rose-50 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100"
+                >
+                  Clear OCR Overlay
+                </button>
+              )}
             </div>
 
             {/* Page Tools Quick Actions */}

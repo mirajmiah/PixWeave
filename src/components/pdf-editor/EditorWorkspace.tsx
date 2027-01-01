@@ -24,6 +24,7 @@ interface EditorWorkspaceProps {
   onBeforeMutate: () => void;
   onCreateElementAt: (x: number, y: number, w?: number, h?: number) => string | null;
   onDeleteElement: (id: string) => void;
+  onEraseArea: (x: number, y: number, w: number, h: number, bgHex: string) => void;
   onBeginDrawPoint: (x: number, y: number) => string | null;
   onAppendDrawPoint: (id: string, x: number, y: number) => void;
   onSelectTool: (t: EditorTool) => void;
@@ -68,6 +69,7 @@ export function EditorWorkspace({
   onBeforeMutate,
   onCreateElementAt,
   onDeleteElement,
+  onEraseArea,
   onBeginDrawPoint,
   onAppendDrawPoint,
   onSelectTool,
@@ -81,6 +83,8 @@ export function EditorWorkspace({
   const [pageDisplaySize, setPageDisplaySize] = useState<{ w: number; h: number }>({ w: 612, h: 792 });
   const [guides, setGuides] = useState<{ vx?: number; hy?: number }>({});
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [eraserMode, setEraserMode] = useState<'area' | 'element'>('area');
+  const [eraseRect, setEraseRect] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
 
   const interactionRef = useRef<
     | {
@@ -111,6 +115,13 @@ export function EditorWorkspace({
     | {
         mode: 'draw';
         id: string;
+      }
+    | {
+        mode: 'erase-area';
+        startX: number;
+        startY: number;
+        curX: number;
+        curY: number;
       }
     | null
   >(null);
@@ -227,9 +238,58 @@ export function EditorWorkspace({
     pinchRef.current = null;
   };
 
+  const sampleLocalBgHex = (nx: number, ny: number, nw: number, nh: number): string => {
+    const c = canvasRef.current;
+    if (!c || c.width < 2 || c.height < 2) return '#ffffff';
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return '#ffffff';
+    const px = Math.max(0, Math.min(c.width - 1, Math.round(nx * c.width)));
+    const py = Math.max(0, Math.min(c.height - 1, Math.round(ny * c.height)));
+    const pw = Math.max(1, Math.min(c.width - px, Math.round(nw * c.width)));
+    const ph = Math.max(1, Math.min(c.height - py, Math.round(nh * c.height)));
+    const pts: [number, number][] = [
+      [Math.max(0, px - 2), py + Math.floor(ph / 2)],
+      [Math.min(c.width - 1, px + pw + 2), py + Math.floor(ph / 2)],
+      [px + Math.floor(pw / 2), Math.max(0, py - 2)],
+      [px + Math.floor(pw / 2), Math.min(c.height - 1, py + ph + 2)],
+    ];
+    const rs: number[] = [];
+    const gs: number[] = [];
+    const bs: number[] = [];
+    for (const [sx, sy] of pts) {
+      try {
+        const d = ctx.getImageData(sx, sy, 1, 1).data;
+        rs.push(d[0]);
+        gs.push(d[1]);
+        bs.push(d[2]);
+      } catch {
+        // ignore read error
+      }
+    }
+    if (rs.length === 0) return '#ffffff';
+    const med = (arr: number[]) => [...arr].sort((a, b) => a - b)[Math.floor(arr.length / 2)];
+    const toH = (v: number) => Math.min(255, Math.max(0, v)).toString(16).padStart(2, '0');
+    return `#${toH(med(rs))}${toH(med(gs))}${toH(med(bs))}`;
+  };
+
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!page || e.button === 2) return;
     const pt = toNormPoint(e.clientX, e.clientY);
+
+    if (tool === 'eraser' && eraserMode === 'area') {
+      onSelect([]);
+      onStartEditText(null);
+      e.currentTarget.setPointerCapture(e.pointerId);
+      interactionRef.current = {
+        mode: 'erase-area',
+        startX: pt.x,
+        startY: pt.y,
+        curX: pt.x,
+        curY: pt.y,
+      };
+      setEraseRect({ x: pt.x, y: pt.y, w: 0, h: 0 });
+      return;
+    }
 
     if (tool === 'select' || tool === 'edit-text' || tool === 'edit-image' || tool === 'eraser') {
       onSelect([]);
@@ -263,6 +323,24 @@ export function EditorWorkspace({
     if (editingTextId === el.id) return;
 
     if (tool === 'eraser') {
+      if (eraserMode === 'area') {
+        // In spot/area erase mode, dragging starts an exact region erase right over text/images
+        const pt = toNormPoint(e.clientX, e.clientY);
+        onSelect([]);
+        onStartEditText(null);
+        pageFrameRef.current?.setPointerCapture(e.pointerId);
+        interactionRef.current = {
+          mode: 'erase-area',
+          startX: pt.x,
+          startY: pt.y,
+          curX: pt.x,
+          curY: pt.y,
+        };
+        setEraseRect({ x: pt.x, y: pt.y, w: 0, h: 0 });
+        return;
+      }
+      onSelect([]);
+      onStartEditText(null);
       onDeleteElement(el.id);
       return;
     }
@@ -344,6 +422,19 @@ export function EditorWorkspace({
     const inter = interactionRef.current;
     if (!inter) return;
 
+    if (inter.mode === 'erase-area') {
+      const pt = toNormPoint(e.clientX, e.clientY);
+      inter.curX = pt.x;
+      inter.curY = pt.y;
+      setEraseRect({
+        x: Math.min(inter.startX, pt.x),
+        y: Math.min(inter.startY, pt.y),
+        w: Math.abs(pt.x - inter.startX),
+        h: Math.abs(pt.y - inter.startY),
+      });
+      return;
+    }
+
     if (inter.mode === 'draw') {
       const pt = toNormPoint(e.clientX, e.clientY);
       onAppendDrawPoint(inter.id, pt.x, pt.y);
@@ -418,6 +509,18 @@ export function EditorWorkspace({
   };
 
   const handleGlobalPointerUp = () => {
+    const inter = interactionRef.current;
+    if (inter?.mode === 'erase-area') {
+      const x = Math.min(inter.startX, inter.curX);
+      const y = Math.min(inter.startY, inter.curY);
+      const w = Math.abs(inter.curX - inter.startX);
+      const h = Math.abs(inter.curY - inter.startY);
+      setEraseRect(null);
+      if (w >= 0.006 && h >= 0.005) {
+        const bgHex = sampleLocalBgHex(x, y, w, h);
+        onEraseArea(x, y, w, h, bgHex);
+      }
+    }
     interactionRef.current = null;
     setGuides({});
   };
@@ -458,18 +561,42 @@ export function EditorWorkspace({
       )}
 
       {tool !== 'select' && (
-        <div className="flex justify-center">
+        <div className="flex flex-wrap items-center justify-center gap-2">
           <div className="rounded-full bg-indigo-600 px-3 py-1 text-[11px] font-semibold text-white shadow-sm">
             {tool === 'edit-text'
               ? 'Tap any text box on the page to edit it'
               : tool === 'edit-image'
                 ? 'Tap any image on the page to move, crop, or replace it'
                 : tool === 'eraser'
-                  ? 'Tap any element to remove it from this page'
+                  ? eraserMode === 'area'
+                    ? 'Drag over any exact word or spot to erase it'
+                    : 'Tap a single element to delete it'
                   : tool === 'draw'
                     ? 'Drag on the page to draw freehand'
                     : `Tap anywhere on the page to place ${tool}`}
           </div>
+          {tool === 'eraser' && (
+            <div className="inline-flex rounded-full border border-slate-300 bg-white p-0.5 text-[10px] font-semibold shadow-sm">
+              <button
+                type="button"
+                onClick={() => setEraserMode('area')}
+                className={`rounded-full px-2.5 py-0.5 transition ${
+                  eraserMode === 'area' ? 'bg-rose-600 text-white' : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                Erase Area
+              </button>
+              <button
+                type="button"
+                onClick={() => setEraserMode('element')}
+                className={`rounded-full px-2.5 py-0.5 transition ${
+                  eraserMode === 'element' ? 'bg-rose-600 text-white' : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                Delete Item
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -518,15 +645,33 @@ export function EditorWorkspace({
               tool === 'draw'
                 ? 'crosshair'
                 : tool === 'eraser'
-                  ? 'not-allowed'
+                  ? eraserMode === 'area'
+                    ? 'crosshair'
+                    : 'not-allowed'
                   : tool === 'select' || tool === 'edit-text' || tool === 'edit-image'
                     ? 'default'
                     : 'crosshair',
-            touchAction: tool === 'draw' ? 'none' : 'pan-x pan-y',
+            touchAction:
+              tool === 'draw' || (tool === 'eraser' && eraserMode === 'area')
+                ? 'none'
+                : 'pan-x pan-y',
           }}
         >
           {/* Crisp rendered PDF page */}
           <canvas ref={canvasRef} className="block h-full w-full" />
+
+          {/* Live area-erase selection preview */}
+          {eraseRect && (
+            <div
+              className="pointer-events-none absolute z-30 border-2 border-dashed border-rose-500 bg-rose-400/20"
+              style={{
+                left: `${eraseRect.x * 100}%`,
+                top: `${eraseRect.y * 100}%`,
+                width: `${eraseRect.w * 100}%`,
+                height: `${eraseRect.h * 100}%`,
+              }}
+            />
+          )}
 
           {/* Alignment snap guides */}
           {guides.vx !== undefined && (
