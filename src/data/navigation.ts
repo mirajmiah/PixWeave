@@ -49,6 +49,13 @@ export const toolCategories: ToolCategory[] = [
       { to: '/zip-creator', label: 'ZIP Creator' },
     ],
   },
+  {
+    id: 'utilities',
+    title: 'Utilities',
+    links: [
+      { to: '/qr-generator', label: 'QR Code Generator' },
+    ],
+  },
 ];
 
 export const allToolLinks: NavLinkItem[] = toolCategories.flatMap((c) => c.links);

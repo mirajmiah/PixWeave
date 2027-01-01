@@ -108,6 +108,11 @@ export function Footer() {
                 </Link>
               </li>
               <li>
+                <Link to="/qr-generator" className="text-slate-600 transition hover:text-indigo-600">
+                  QR Code Generator
+                </Link>
+              </li>
+              <li>
                 <Link to="/" className="text-slate-600 transition hover:text-indigo-600">
                   Home
                 </Link>
