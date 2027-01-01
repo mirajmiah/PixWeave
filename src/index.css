@@ -364,8 +364,9 @@ html.dark .bg-slate-800.text-white {
   color: #f8fafc;
 }
 
-/* Protect paper/canvas preview sheets from turning dark */
-html.dark .paper-white {
+/* Protect paper/canvas preview sheets & inline PDF text editors from turning dark */
+html.dark .paper-white,
+html.dark textarea.paper-white {
   background-color: #ffffff;
   color: #0f172a;
 }

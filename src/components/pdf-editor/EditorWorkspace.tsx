@@ -893,8 +893,13 @@ export function EditorWorkspace({
                         }
                       }}
                       onBlur={() => onStartEditText(null)}
-                      className="h-full w-full resize-none overflow-auto rounded-xs border border-indigo-500 bg-white/95 p-1 text-slate-900 placeholder:text-slate-400 outline-none"
+                      className="paper-white h-full w-full resize-none overflow-auto rounded-xs border border-indigo-500 p-1 placeholder:text-slate-400 outline-none"
                       style={{
+                        backgroundColor:
+                          /^#(f[a-f0-9]|e[a-f0-9]){3}$/i.test(el.color || '') ||
+                          el.color?.toLowerCase() === '#ffffff'
+                            ? '#0f172a'
+                            : 'rgba(255, 255, 255, 0.96)',
                         color: el.color,
                         fontFamily: FONT_CSS_MAP[el.fontFamily ?? 'Helvetica'],
                         fontSize: `${fontSizePx}px`,
