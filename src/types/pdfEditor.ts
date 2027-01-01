@@ -54,6 +54,24 @@ export type EditorFontFamily = 'Helvetica' | 'TimesRoman' | 'Courier';
 
 export type TextAlign = 'left' | 'center' | 'right';
 
+export interface RichTextSpan {
+  text: string;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  color?: string;
+  fontSize?: number; // pt
+  fontFamily?: EditorFontFamily;
+}
+
+export interface RichParagraph {
+  spans: RichTextSpan[];
+  align?: TextAlign;
+  spaceAfterPt?: number;
+  listPrefix?: string; // e.g. "• " or "1. "
+  indentPt?: number;
+}
+
 export interface TableCellData {
   text: string;
   color: string;
@@ -131,6 +149,7 @@ export interface EditorElement {
 
   // Text & Stamp & Note properties
   text?: string;
+  richParagraphs?: RichParagraph[];
   color: string;
   fontSize?: number; // in PDF pt
   fontFamily?: EditorFontFamily;

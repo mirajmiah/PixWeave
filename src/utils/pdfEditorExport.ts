@@ -28,14 +28,16 @@ function hexToRgb(hex: string) {
 }
 
 function sanitizePdfText(str: string): string {
-  // pdf-lib StandardFonts use WinAnsi (Windows-1252) encoding.
+  // pdf-lib StandardFonts use WinAnsi (Windows-1252) encoding, which natively supports
+  // bullets (•), em/en dashes, curly quotes, ellipsis, ©/®/™, °, ±, ×, ÷, € and Latin-1!
   return (str || '')
-    .replace(/[\u2018\u2019]/g, "'")
-    .replace(/[\u201C\u201D]/g, '"')
-    .replace(/[\u2013\u2014]/g, '-')
-    .replace(/\u2026/g, '...')
+    .replace(/[\u2018\u2019]/g, '\u2019')
+    .replace(/[\u201C\u201D]/g, (c) => c)
     .replace(/\u00A0/g, ' ')
-    .replace(/[^\x09\x0A\x0D\x20-\x7E\xA0-\xFF]/g, '?');
+    .replace(
+      /[^\x09\x0A\x0D\x20-\x7E\xA0-\xFF\u2013\u2014\u2018\u2019\u201A\u201C\u201D\u201E\u2022\u2026\u20AC\u2122]/g,
+      '?'
+    );
 }
 
 function wrapTextLines(
@@ -430,6 +432,138 @@ export async function buildEditedPdf(
             opacity: op,
             rotate: rot,
           });
+          continue;
+        }
+
+        // Rich-formatted paragraphs pasted from Word, Docs, ChatGPT, or web pages
+        if (el.richParagraphs && el.richParagraphs.length > 0) {
+          let cursorY = pH - yTopPt;
+          const baseSize = Math.max(4, el.fontSize ?? 12);
+          const baseFam = el.fontFamily ?? 'Helvetica';
+          const baseLH = el.lineHeight ?? 1.25;
+
+          interface StyledToken {
+            text: string;
+            font: PDFFont;
+            size: number;
+            color: ReturnType<typeof rgb>;
+            underline: boolean;
+            width: number;
+          }
+
+          for (const para of el.richParagraphs) {
+            const indent = para.indentPt ?? 0;
+            const maxW = Math.max(20, wPt - indent);
+            const pAlign = para.align ?? el.align ?? 'left';
+            const prefix = para.listPrefix ? sanitizePdfText(para.listPrefix) : '';
+            const firstSpanSize = para.spans[0]?.fontSize ?? baseSize;
+            const pFontSize = Math.max(4, firstSpanSize);
+
+            // Empty blank line
+            if (para.spans.every((s) => !s.text.trim()) && !prefix) {
+              cursorY -= pFontSize * baseLH * 0.7;
+              continue;
+            }
+
+            // Break paragraph spans into word tokens (preserving inline bold/italic/underline/color/size!)
+            const tokens: StyledToken[] = [];
+            if (prefix) {
+              const pf = pickFont(baseFam, el.bold, el.italic);
+              tokens.push({
+                text: prefix,
+                font: pf,
+                size: pFontSize,
+                color: hexToRgb(el.color),
+                underline: false,
+                width: pf.widthOfTextAtSize(prefix, pFontSize),
+              });
+            }
+
+            for (const sp of para.spans) {
+              const fam = sp.fontFamily ?? baseFam;
+              const fntSpan = pickFont(fam, sp.bold ?? el.bold, sp.italic ?? el.italic);
+              const sz = Math.max(4, sp.fontSize ?? baseSize);
+              const c = hexToRgb(sp.color ?? el.color);
+              const pieces = sanitizePdfText(sp.text).split(/(\s+)/);
+              for (const piece of pieces) {
+                if (!piece) continue;
+                let w = 0;
+                try {
+                  w = fntSpan.widthOfTextAtSize(piece, sz);
+                } catch {
+                  w = piece.length * sz * 0.55;
+                }
+                tokens.push({
+                  text: piece,
+                  font: fntSpan,
+                  size: sz,
+                  color: c,
+                  underline: Boolean(sp.underline ?? el.underline),
+                  width: w,
+                });
+              }
+            }
+
+            // Wrap tokens into visual lines
+            const visualLines: { items: StyledToken[]; width: number; maxSize: number }[] = [];
+            let cur: StyledToken[] = [];
+            let curW = 0;
+            let curMaxSz = pFontSize;
+
+            for (const tk of tokens) {
+              const isWs = /^\s+$/.test(tk.text);
+              if (cur.length === 0 && isWs) continue;
+              if (curW + tk.width > maxW && cur.length > 0 && !isWs) {
+                while (cur.length > 0 && /^\s+$/.test(cur[cur.length - 1].text)) {
+                  curW -= cur.pop()!.width;
+                }
+                visualLines.push({ items: cur, width: curW, maxSize: curMaxSz });
+                cur = [tk];
+                curW = tk.width;
+                curMaxSz = tk.size;
+              } else {
+                cur.push(tk);
+                curW += tk.width;
+                if (tk.size > curMaxSz) curMaxSz = tk.size;
+              }
+            }
+            if (cur.length > 0) {
+              visualLines.push({ items: cur, width: curW, maxSize: curMaxSz });
+            }
+
+            for (const vl of visualLines) {
+              const baselineY = cursorY - vl.maxSize;
+              let drawX = xPt + indent;
+              if (pAlign === 'center') drawX = xPt + indent + Math.max(0, (maxW - vl.width) / 2);
+              else if (pAlign === 'right') drawX = xPt + indent + Math.max(0, maxW - vl.width);
+
+              for (const tk of vl.items) {
+                if (!/^\s+$/.test(tk.text)) {
+                  page.drawText(tk.text, {
+                    x: drawX,
+                    y: baselineY,
+                    font: tk.font,
+                    size: tk.size,
+                    color: tk.color,
+                    opacity: op,
+                    rotate: rot,
+                  });
+                }
+                if (tk.underline && tk.text.trim()) {
+                  page.drawLine({
+                    start: { x: drawX, y: baselineY - Math.max(1, tk.size * 0.1) },
+                    end: { x: drawX + tk.width, y: baselineY - Math.max(1, tk.size * 0.1) },
+                    thickness: Math.max(0.6, tk.size * 0.06),
+                    color: tk.color,
+                    opacity: op,
+                  });
+                }
+                drawX += tk.width;
+              }
+              cursorY -= vl.maxSize * baseLH;
+            }
+            cursorY -= para.spaceAfterPt ?? 4;
+          }
           continue;
         }
 

@@ -7,6 +7,7 @@ import {
   EditorPage,
   EditorTool,
 } from '../../types/pdfEditor';
+import { parseClipboardHtmlToRichParagraphs } from '../../utils/richTextPaste';
 
 interface EditorWorkspaceProps {
   sources: Record<string, Uint8Array>;
@@ -309,6 +310,8 @@ export function EditorWorkspace({
     const newId = onCreateElementAt(pt.x, pt.y);
     if (newId) {
       if (tool === 'text') {
+        // Prevent canvas pointerdown from immediately stealing focus from the new textarea
+        e.preventDefault();
         onStartEditText(newId);
       }
       onSelectTool('select');
@@ -319,6 +322,23 @@ export function EditorWorkspace({
     e: React.PointerEvent<HTMLDivElement>,
     el: EditorElement
   ) => {
+    // Allow placement tools (Add Text, Shapes, Table, Highlight, Draw, Note) to place
+    // right on top of ANY element — even inside empty space of a large text box!
+    const isPlacementTool =
+      tool === 'text' ||
+      tool === 'table' ||
+      tool === 'rect' ||
+      tool === 'circle' ||
+      tool === 'line' ||
+      tool === 'arrow' ||
+      tool === 'triangle' ||
+      tool === 'diamond' ||
+      tool === 'star' ||
+      tool === 'highlight' ||
+      tool === 'note' ||
+      tool === 'draw';
+    if (isPlacementTool) return;
+
     e.stopPropagation();
     if (editingTextId === el.id) return;
 
@@ -829,10 +849,42 @@ export function EditorWorkspace({
                   isEditingThisText ? (
                     <textarea
                       autoFocus
+                      placeholder="Type or paste text…"
                       value={el.text || ''}
                       onPointerDown={(e) => e.stopPropagation()}
+                      onPaste={(e) => {
+                        const html = e.clipboardData.getData('text/html');
+                        if (!html) return;
+                        const parsed = parseClipboardHtmlToRichParagraphs(html, {
+                          color: el.color || '#000000',
+                          fontSize: el.fontSize ?? 12,
+                          fontFamily: el.fontFamily ?? 'Helvetica',
+                        });
+                        if (parsed) {
+                          e.preventDefault();
+                          const estLines = parsed.paragraphs.reduce(
+                            (sum, p) => sum + Math.max(1, Math.ceil((p.spans.map((s) => s.text).join('').length || 1) / 55)),
+                            0
+                          );
+                          const neededH = Math.min(0.92 - el.y, Math.max(el.h, (estLines * ((el.fontSize ?? 12) * 1.45)) / Math.max(1, page.heightPt)));
+                          onUpdateElement(
+                            el.id,
+                            {
+                              text: parsed.plainText,
+                              richParagraphs: parsed.paragraphs,
+                              h: neededH,
+                              modified: true,
+                            },
+                            true
+                          );
+                        }
+                      }}
                       onChange={(e) => {
-                        onUpdateElement(el.id, { text: e.target.value, modified: true }, false);
+                        onUpdateElement(
+                          el.id,
+                          { text: e.target.value, richParagraphs: undefined, modified: true },
+                          false
+                        );
                       }}
                       onKeyDown={(e) => {
                         if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) {
@@ -841,7 +893,7 @@ export function EditorWorkspace({
                         }
                       }}
                       onBlur={() => onStartEditText(null)}
-                      className="h-full w-full resize-none overflow-hidden rounded-xs border border-indigo-500 bg-white/95 p-0.5 text-slate-900 outline-none"
+                      className="h-full w-full resize-none overflow-auto rounded-xs border border-indigo-500 bg-white/95 p-1 text-slate-900 placeholder:text-slate-400 outline-none"
                       style={{
                         color: el.color,
                         fontFamily: FONT_CSS_MAP[el.fontFamily ?? 'Helvetica'],
@@ -850,27 +902,69 @@ export function EditorWorkspace({
                         fontStyle: el.italic ? 'italic' : 'normal',
                         textDecoration: el.underline ? 'underline' : 'none',
                         textAlign: el.align ?? 'left',
-                        lineHeight: el.lineHeight ?? 1.2,
+                        lineHeight: el.lineHeight ?? 1.25,
                         letterSpacing: `${(el.letterSpacing ?? 0) * pxScale}px`,
                       }}
                     />
                   ) : !isUnmodifiedNative && !isUnmodifiedOcr ? (
-                    <div
-                      className="h-full w-full overflow-visible whitespace-pre-wrap break-words"
-                      style={{
-                        color: el.color,
-                        fontFamily: FONT_CSS_MAP[el.fontFamily ?? 'Helvetica'],
-                        fontSize: `${fontSizePx}px`,
-                        fontWeight: el.bold ? 700 : 400,
-                        fontStyle: el.italic ? 'italic' : 'normal',
-                        textDecoration: el.underline ? 'underline' : 'none',
-                        textAlign: el.align ?? 'left',
-                        lineHeight: el.lineHeight ?? 1.2,
-                        letterSpacing: `${(el.letterSpacing ?? 0) * pxScale}px`,
-                      }}
-                    >
-                      {el.text}
-                    </div>
+                    el.richParagraphs && el.richParagraphs.length > 0 ? (
+                      <div
+                        className="h-full w-full overflow-visible break-words p-0.5"
+                        style={{
+                          color: el.color,
+                          fontFamily: FONT_CSS_MAP[el.fontFamily ?? 'Helvetica'],
+                          fontSize: `${fontSizePx}px`,
+                          textAlign: el.align ?? 'left',
+                          lineHeight: el.lineHeight ?? 1.25,
+                        }}
+                      >
+                        {el.richParagraphs.map((para, pIdx) => (
+                          <p
+                            key={pIdx}
+                            style={{
+                              textAlign: para.align ?? el.align ?? 'left',
+                              paddingLeft: para.indentPt ? `${para.indentPt * pxScale}px` : undefined,
+                              marginBottom: para.spaceAfterPt ? `${para.spaceAfterPt * pxScale}px` : '2px',
+                              minHeight: para.spans.every((s) => !s.text.trim()) ? `${fontSizePx * 0.7}px` : undefined,
+                            }}
+                          >
+                            {para.listPrefix && <span>{para.listPrefix}</span>}
+                            {para.spans.map((sp, sIdx) => (
+                              <span
+                                key={sIdx}
+                                style={{
+                                  color: sp.color ?? el.color,
+                                  fontFamily: sp.fontFamily ? FONT_CSS_MAP[sp.fontFamily] : undefined,
+                                  fontSize: sp.fontSize ? `${Math.max(8, sp.fontSize * pxScale)}px` : undefined,
+                                  fontWeight: (sp.bold ?? el.bold) ? 700 : 400,
+                                  fontStyle: (sp.italic ?? el.italic) ? 'italic' : 'normal',
+                                  textDecoration: (sp.underline ?? el.underline) ? 'underline' : 'none',
+                                }}
+                              >
+                                {sp.text}
+                              </span>
+                            ))}
+                          </p>
+                        ))}
+                      </div>
+                    ) : (
+                      <div
+                        className="h-full w-full overflow-visible whitespace-pre-wrap break-words p-0.5"
+                        style={{
+                          color: el.color,
+                          fontFamily: FONT_CSS_MAP[el.fontFamily ?? 'Helvetica'],
+                          fontSize: `${fontSizePx}px`,
+                          fontWeight: el.bold ? 700 : 400,
+                          fontStyle: el.italic ? 'italic' : 'normal',
+                          textDecoration: el.underline ? 'underline' : 'none',
+                          textAlign: el.align ?? 'left',
+                          lineHeight: el.lineHeight ?? 1.25,
+                          letterSpacing: `${(el.letterSpacing ?? 0) * pxScale}px`,
+                        }}
+                      >
+                        {el.text || (isSelected ? '' : '')}
+                      </div>
+                    )
                   ) : null
                 )}
 

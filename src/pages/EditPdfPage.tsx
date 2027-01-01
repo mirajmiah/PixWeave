@@ -549,6 +549,8 @@ export function EditPdfPage({ onNotify }: EditPdfPageProps) {
       const id = createId();
 
       if (tool === 'text') {
+        const boxW = w ?? 0.44;
+        const boxH = h ?? 0.08;
         const el: EditorElement = {
           id,
           pageId: activePage.id,
@@ -556,11 +558,11 @@ export function EditPdfPage({ onNotify }: EditPdfPageProps) {
           source: 'user',
           label: 'Text Box',
           textRole: 'custom',
-          x: Math.min(0.72, x),
-          y: Math.min(0.92, y),
-          w: w ?? 0.28,
-          h: h ?? 0.055,
-          text: 'Double-click to edit',
+          x: Math.max(0.02, Math.min(0.98 - boxW, x)),
+          y: Math.max(0.02, Math.min(0.95 - boxH, y)),
+          w: boxW,
+          h: boxH,
+          text: '',
           color: defaults.color,
           fontSize: defaults.fontSize,
           fontFamily: defaults.fontFamily,
@@ -568,7 +570,7 @@ export function EditPdfPage({ onNotify }: EditPdfPageProps) {
           italic: false,
           underline: false,
           align: 'left',
-          lineHeight: 1.2,
+          lineHeight: 1.25,
           letterSpacing: 0,
           opacity: defaults.opacity,
         };

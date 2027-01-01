@@ -29,6 +29,7 @@ import {
   TableData,
   TextAlign,
 } from '../../types/pdfEditor';
+import { parseClipboardHtmlToRichParagraphs } from '../../utils/richTextPaste';
 
 interface EditorRightSidebarProps {
   page: EditorPage | null;
@@ -299,12 +300,73 @@ export function EditorRightSidebar({
           <label className="block space-y-1">
             <span className="font-semibold text-slate-600">Text</span>
             <textarea
-              rows={3}
+              rows={4}
+              placeholder="Type or paste formatted text…"
               value={single.text || ''}
-              onChange={(e) => patchEl({ text: e.target.value }, false)}
+              onPaste={(e) => {
+                if (single.kind !== 'text') return;
+                const html = e.clipboardData.getData('text/html');
+                if (!html) return;
+                const parsed = parseClipboardHtmlToRichParagraphs(html, {
+                  color: single.color || '#000000',
+                  fontSize: single.fontSize ?? 12,
+                  fontFamily: single.fontFamily ?? 'Helvetica',
+                });
+                if (parsed) {
+                  e.preventDefault();
+                  const estLines = parsed.paragraphs.reduce(
+                    (sum, p) => sum + Math.max(1, Math.ceil((p.spans.map((s) => s.text).join('').length || 1) / 55)),
+                    0
+                  );
+                  const neededH = Math.min(
+                    0.92 - single.y,
+                    Math.max(single.h, (estLines * ((single.fontSize ?? 12) * 1.45)) / Math.max(1, page?.heightPt ?? 792))
+                  );
+                  patchEl({ text: parsed.plainText, richParagraphs: parsed.paragraphs, h: neededH });
+                }
+              }}
+              onChange={(e) => patchEl({ text: e.target.value, richParagraphs: undefined }, false)}
               className="w-full rounded-lg border border-slate-300 p-2 text-xs outline-none focus:border-indigo-500"
             />
           </label>
+
+          {single.richParagraphs && single.richParagraphs.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1.5 text-[10px] text-emerald-900">
+              <span className="font-semibold">Copied formatting kept</span>
+              <div className="flex gap-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    patchEl({
+                      richParagraphs: single.richParagraphs!.map((p) => ({
+                        ...p,
+                        align: single.align ?? p.align,
+                        spans: p.spans.map((s) => ({
+                          ...s,
+                          fontFamily: single.fontFamily,
+                          fontSize: single.fontSize,
+                          color: single.color,
+                          bold: single.bold,
+                          italic: single.italic,
+                          underline: single.underline,
+                        })),
+                      })),
+                    })
+                  }
+                  className="rounded bg-white px-1.5 py-0.5 font-semibold text-emerald-800 hover:bg-emerald-100"
+                >
+                  Apply My Style
+                </button>
+                <button
+                  type="button"
+                  onClick={() => patchEl({ richParagraphs: undefined })}
+                  className="rounded bg-white px-1.5 py-0.5 font-semibold text-slate-600 hover:bg-slate-100"
+                >
+                  Plain
+                </button>
+              </div>
+            </div>
+          )}
 
           {single.kind === 'text' && (
             <>
