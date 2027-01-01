@@ -46,8 +46,8 @@ export function AboutPage() {
             <Code2 className="h-6 w-6 text-fuchsia-600" />
             <h2 className="mt-3 text-sm font-bold text-slate-900">Built by Miraj</h2>
             <p className="mt-1 text-xs leading-relaxed text-slate-600">
-              Developed by Miraj, a Computer Science student &amp; developer focused on building
-              fast, simple, and useful web tools.
+              Computer Science student and developer crafting fast, intuitive, and practical web
+              tools.
             </p>
             <SocialLinks size="sm" showLabels className="mt-3" />
           </div>
