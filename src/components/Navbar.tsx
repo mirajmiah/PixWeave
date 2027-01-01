@@ -56,10 +56,10 @@ export function Navbar() {
     };
   }, [mobileOpen, pathname]);
 
-  // Close desktop category dropdown on outside click or Escape
+  // Close desktop category dropdown on outside click/touch or Escape
   useEffect(() => {
     if (!openDesktopMenu) return;
-    const handleOutside = (e: MouseEvent) => {
+    const handleOutside = (e: PointerEvent) => {
       if (desktopNavRef.current && !desktopNavRef.current.contains(e.target as Node)) {
         setOpenDesktopMenu(null);
         setCategorySearch('');
@@ -71,10 +71,10 @@ export function Navbar() {
         setCategorySearch('');
       }
     };
-    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('pointerdown', handleOutside);
     document.addEventListener('keydown', handleEsc);
     return () => {
-      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('pointerdown', handleOutside);
       document.removeEventListener('keydown', handleEsc);
     };
   }, [openDesktopMenu]);
@@ -103,8 +103,9 @@ export function Navbar() {
   );
 
   return (
-    <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 pt-[env(safe-area-inset-top)] backdrop-blur-sm">
-      <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
+    <>
+      <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 pt-[env(safe-area-inset-top)] backdrop-blur-sm">
+        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
         <div className="flex min-w-0 items-center gap-6">
           <Link
             to="/"
@@ -432,5 +433,13 @@ export function Navbar() {
         </div>
       )}
     </header>
+    {mobileOpen && (
+      <div
+        aria-hidden="true"
+        onClick={() => setMobileOpen(false)}
+        className="fixed inset-0 top-[calc(4rem+env(safe-area-inset-top))] z-[38] bg-slate-950/25 lg:hidden"
+      />
+    )}
+    </>
   );
 }

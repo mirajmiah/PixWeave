@@ -174,8 +174,13 @@ html.dark .text-slate-500 {
 }
 
 html.dark .hover\:bg-slate-50:hover,
-html.dark .hover\:bg-slate-100:hover {
+html.dark .hover\:bg-slate-100:hover,
+html.dark .hover\:bg-slate-200\/70:hover {
   background-color: #1e293b;
+}
+
+html.dark .hover\:text-indigo-600:hover {
+  color: #818cf8;
 }
 
 html.dark .hover\:bg-white:hover {
@@ -316,6 +321,26 @@ html.dark .bg-pink-50 {
 html.dark .text-pink-700,
 html.dark .text-pink-800 {
   color: #f9a8d4;
+}
+
+html.dark .bg-lime-50,
+html.dark .bg-lime-50\/70 {
+  background-color: rgba(132, 204, 22, 0.14);
+}
+html.dark .bg-lime-100 {
+  background-color: rgba(132, 204, 22, 0.22);
+}
+html.dark .hover\:bg-lime-100:hover {
+  background-color: rgba(132, 204, 22, 0.28);
+}
+html.dark .text-lime-700,
+html.dark .text-lime-800,
+html.dark .text-lime-900 {
+  color: #bef264;
+}
+html.dark .border-lime-200,
+html.dark .border-lime-300 {
+  border-color: rgba(132, 204, 22, 0.38);
 }
 
 /* Native form controls in dark mode */

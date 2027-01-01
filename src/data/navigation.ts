@@ -66,7 +66,7 @@ const standalonePageLabels: Record<string, string> = {
 };
 
 export interface BreadcrumbData {
-  categoryTitle?: string;
+  category?: ToolCategory;
   currentLabel: string;
 }
 
@@ -77,7 +77,7 @@ export function findRouteBreadcrumb(pathname: string): BreadcrumbData | null {
     const match = cat.links.find((link) => link.to === pathname);
     if (match) {
       return {
-        categoryTitle: cat.title,
+        category: cat,
         currentLabel: match.label,
       };
     }
