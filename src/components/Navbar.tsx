@@ -49,10 +49,15 @@ export function Navbar() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setMobileOpen(false);
     };
+    const onResize = () => {
+      if (window.innerWidth >= 1024) setMobileOpen(false);
+    };
     window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', onResize);
     return () => {
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', onResize);
     };
   }, [mobileOpen, pathname]);
 
@@ -104,7 +109,7 @@ export function Navbar() {
 
   return (
     <>
-      <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 pt-[env(safe-area-inset-top)] backdrop-blur-sm">
+      <header className="fixed inset-x-0 top-0 z-40 border-b border-slate-200 bg-white/95 pt-[env(safe-area-inset-top)] backdrop-blur-sm">
         <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
         <div className="flex min-w-0 items-center gap-6">
           <Link
@@ -280,11 +285,18 @@ export function Navbar() {
             {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
           </button>
         </div>
-      </div>
+        </div>
+      </header>
 
-      {/* Bounded, searchable, categorized phone & tablet navigation drawer */}
+      {/* Fixed viewport backdrop & drawer (outside header so scroll position & logo never disappear) */}
       {mobileOpen && (
-        <div className="max-h-[calc(100dvh-4rem-env(safe-area-inset-top))] overflow-y-auto overscroll-contain border-t border-slate-200 bg-white px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-xl lg:hidden">
+        <>
+          <div
+            aria-hidden="true"
+            onClick={() => setMobileOpen(false)}
+            className="fixed inset-0 top-[calc(4rem+env(safe-area-inset-top))] z-[38] touch-none bg-slate-950/25 lg:hidden"
+          />
+          <div className="fixed inset-x-0 top-[calc(4rem+env(safe-area-inset-top))] z-[39] max-h-[calc(100dvh-4rem-env(safe-area-inset-top))] overflow-y-auto overscroll-contain border-t border-slate-200 bg-white px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-xl lg:hidden">
           <nav className="mx-auto max-w-2xl space-y-3" aria-label="Mobile and tablet navigation">
             {/* Search tools */}
             <div className="relative">
@@ -430,16 +442,9 @@ export function Navbar() {
               ))}
             </div>
           </nav>
-        </div>
+          </div>
+        </>
       )}
-    </header>
-    {mobileOpen && (
-      <div
-        aria-hidden="true"
-        onClick={() => setMobileOpen(false)}
-        className="fixed inset-0 top-[calc(4rem+env(safe-area-inset-top))] z-[38] bg-slate-950/25 lg:hidden"
-      />
-    )}
     </>
   );
 }
