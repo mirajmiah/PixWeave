@@ -436,16 +436,10 @@ export function EditorWorkspace({
   const showScanBanner = page.isScanned && !page.ocrDone;
 
   return (
-    <div
-      ref={scrollContainerRef}
-      onTouchStart={handleTouchStart}
-      onTouchMove={handleTouchMove}
-      onTouchEnd={handleTouchEnd}
-      className="relative flex min-h-[60vh] flex-1 flex-col items-center overflow-auto rounded-2xl border border-slate-200 bg-slate-200/80 p-3 sm:p-5"
-    >
-      {/* Scanned PDF OCR banner */}
+    <div className="flex flex-col gap-2">
+      {/* Keep OCR banner & tool hint pinned centered above the scroll area */}
       {showScanBanner && onRunOcr && (
-        <div className="mb-3 flex w-full max-w-xl flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 shadow-xs">
+        <div className="flex w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 shadow-xs">
           <div className="flex items-center gap-2">
             <ScanText className="h-4 w-4 shrink-0 text-amber-700" />
             <span>
@@ -463,22 +457,31 @@ export function EditorWorkspace({
         </div>
       )}
 
-      {/* Subtle hint for tool modes */}
       {tool !== 'select' && (
-        <div className="mb-2.5 rounded-full bg-indigo-600 px-3 py-1 text-[11px] font-semibold text-white shadow-sm">
-          {tool === 'edit-text'
-            ? 'Tap any text box on the page to edit it'
-            : tool === 'edit-image'
-              ? 'Tap any image on the page to move, crop, or replace it'
-              : tool === 'eraser'
-                ? 'Tap any element to remove it from this page'
-                : tool === 'draw'
-                  ? 'Drag on the page to draw freehand'
-                  : `Tap anywhere on the page to place ${tool}`}
+        <div className="flex justify-center">
+          <div className="rounded-full bg-indigo-600 px-3 py-1 text-[11px] font-semibold text-white shadow-sm">
+            {tool === 'edit-text'
+              ? 'Tap any text box on the page to edit it'
+              : tool === 'edit-image'
+                ? 'Tap any image on the page to move, crop, or replace it'
+                : tool === 'eraser'
+                  ? 'Tap any element to remove it from this page'
+                  : tool === 'draw'
+                    ? 'Drag on the page to draw freehand'
+                    : `Tap anywhere on the page to place ${tool}`}
+          </div>
         </div>
       )}
 
-      <div className="relative inline-block">
+      {/* Scrollable viewport: items-start + mx-auto shrink-0 prevents left-edge clipping when zoomed! */}
+      <div
+        ref={scrollContainerRef}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        className="relative flex h-[68dvh] min-h-[420px] w-full flex-col items-start overflow-auto overscroll-contain rounded-2xl border border-slate-200 bg-slate-200/80 p-3 sm:p-5 lg:h-[calc(100vh-11rem)]"
+      >
+        <div className={`relative mx-auto shrink-0 ${showRulers ? 'sm:pl-7' : ''}`}>
         {/* Optional subtle rulers */}
         {showRulers && (
           <>
@@ -491,7 +494,7 @@ export function EditorWorkspace({
               ))}
             </div>
             <div
-              className="pointer-events-none absolute top-4 -left-7 hidden flex-col justify-between text-[9px] font-medium text-slate-500 select-none sm:flex"
+              className="pointer-events-none absolute top-4 left-0 hidden flex-col justify-between text-[9px] font-medium text-slate-500 select-none sm:flex"
               style={{ height: pageDisplaySize.h }}
             >
               {[0, 25, 50, 75, 100].map((pct) => (
@@ -621,11 +624,15 @@ export function EditorWorkspace({
 
             const ringClass = isSelected
               ? 'z-20 ring-2 ring-indigo-600'
-              : isHovered || emphasizeDetect
+              : isHovered
                 ? el.source === 'ocr'
-                  ? 'z-10 ring-1 ring-dashed ring-amber-500/90 bg-amber-400/5'
-                  : 'z-10 ring-1 ring-dashed ring-indigo-400/85 bg-indigo-400/5'
-                : 'z-10';
+                  ? 'z-20 ring-1 ring-amber-500 bg-amber-400/10'
+                  : 'z-20 ring-1 ring-indigo-500 bg-indigo-400/10'
+                : emphasizeDetect
+                  ? el.source === 'ocr'
+                    ? 'z-10 ring-1 ring-dashed ring-amber-400/45'
+                    : 'z-10 ring-1 ring-dashed ring-indigo-400/40'
+                  : 'z-10';
 
             return (
               <div
@@ -902,6 +909,7 @@ export function EditorWorkspace({
             );
           })}
         </div>
+      </div>
       </div>
     </div>
   );
