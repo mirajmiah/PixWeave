@@ -10,7 +10,6 @@ import {
   EyeOff,
   ImagePlus,
   Trash2,
-  AlertTriangle,
   QrCode,
   Check,
   Code2,
@@ -23,7 +22,6 @@ import {
   buildTextPayload,
   buildUpiPayload,
   buildWifiPayload,
-  contrastRatio,
   generateQrSvg,
   renderQrCanvasBlob,
 } from '../utils/qrUtils';
@@ -103,7 +101,6 @@ export function QrGeneratorPage({ onNotify }: QrGeneratorPageProps) {
   }, [mode, url, ssid, wifiPassword, wifiSecurity, wifiHidden, upiId, payeeName, upiAmount, upiNote, plainText]);
 
   const effectiveErrorLevel: QrErrorLevel = logoDataUrl ? 'H' : errorLevel;
-  const contrast = useMemo(() => contrastRatio(fgColor, bgColor), [fgColor, bgColor]);
 
   useEffect(() => {
     let cancelled = false;
@@ -435,7 +432,7 @@ export function QrGeneratorPage({ onNotify }: QrGeneratorPageProps) {
               Customize &amp; Logo
             </p>
 
-            <div className="mb-4 flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap gap-1.5">
               {COLOR_PRESETS.map((p) => (
                 <button
                   key={p.name}
@@ -458,35 +455,6 @@ export function QrGeneratorPage({ onNotify }: QrGeneratorPageProps) {
                 </button>
               ))}
             </div>
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <label className="block space-y-1">
-                <span className="text-xs font-semibold text-slate-700">Foreground (Dots)</span>
-                <input
-                  type="color"
-                  value={fgColor}
-                  onChange={(e) => setFgColor(e.target.value)}
-                  className="h-9 w-full cursor-pointer rounded-lg border border-slate-300"
-                />
-              </label>
-              <label className="block space-y-1">
-                <span className="text-xs font-semibold text-slate-700">Background</span>
-                <input
-                  type="color"
-                  value={bgColor}
-                  onChange={(e) => setBgColor(e.target.value)}
-                  className="h-9 w-full cursor-pointer rounded-lg border border-slate-300"
-                />
-              </label>
-            </div>
-
-            {contrast < 3 && (
-              <div className="mt-3 flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
-                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
-                Low contrast ({contrast.toFixed(1)}:1) — some phones may struggle to scan this QR
-                code. Darker dots on a lighter background scan best.
-              </div>
-            )}
 
             <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
               <label className="block space-y-1">
