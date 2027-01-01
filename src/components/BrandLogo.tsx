@@ -66,7 +66,7 @@ export function BrandLogo({ size = 'md' }: BrandLogoProps) {
         className={`${textSize} leading-none font-bold tracking-tight`}
         style={{ fontFamily: "'Space Grotesk', 'Inter', sans-serif" }}
       >
-        <span className="text-slate-900">Pix</span>
+        <span className="text-slate-900 dark:text-white">Pix</span>
         <span className="bg-gradient-to-r from-indigo-600 via-violet-600 to-fuchsia-600 bg-clip-text text-transparent">
           Weave
         </span>
