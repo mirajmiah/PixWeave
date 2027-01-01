@@ -16,6 +16,7 @@ import { PdfToImagePage } from './pages/PdfToImagePage';
 import { OcrPage } from './pages/OcrPage';
 import { DocumentScannerPage } from './pages/DocumentScannerPage';
 import { MergePdfPage } from './pages/MergePdfPage';
+import { SplitPdfPage } from './pages/SplitPdfPage';
 import { PdfToWordPage } from './pages/PdfToWordPage';
 import { WordToPdfPage } from './pages/WordToPdfPage';
 import { EditPdfPage } from './pages/EditPdfPage';
@@ -67,6 +68,7 @@ export function App() {
           <Route path="/ocr" element={<OcrPage onNotify={handleNotify} />} />
           <Route path="/document-scanner" element={<DocumentScannerPage onNotify={handleNotify} />} />
           <Route path="/merge-pdf" element={<MergePdfPage onNotify={handleNotify} />} />
+          <Route path="/split-pdf" element={<SplitPdfPage onNotify={handleNotify} />} />
           <Route path="/pdf-to-word" element={<PdfToWordPage onNotify={handleNotify} />} />
           <Route path="/word-to-pdf" element={<WordToPdfPage onNotify={handleNotify} />} />
           <Route path="/edit-pdf" element={<EditPdfPage onNotify={handleNotify} />} />

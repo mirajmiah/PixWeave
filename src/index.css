@@ -315,6 +315,21 @@ html.dark .border-blue-300 {
 html.dark .bg-orange-50 {
   background-color: rgba(249, 115, 22, 0.15);
 }
+html.dark .bg-orange-100 {
+  background-color: rgba(249, 115, 22, 0.24);
+}
+html.dark .hover\:bg-orange-100:hover {
+  background-color: rgba(249, 115, 22, 0.28);
+}
+html.dark .text-orange-700,
+html.dark .text-orange-800,
+html.dark .text-orange-900 {
+  color: #fdba74;
+}
+html.dark .border-orange-200,
+html.dark .border-orange-300 {
+  border-color: rgba(249, 115, 22, 0.4);
+}
 html.dark .bg-pink-50 {
   background-color: rgba(236, 72, 153, 0.15);
 }

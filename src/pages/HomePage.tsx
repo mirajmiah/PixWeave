@@ -10,6 +10,7 @@ import {
   ScanText,
   Camera,
   FilePlus2,
+  Scissors,
   FileType2,
   PenLine,
   FolderArchive,
@@ -233,6 +234,26 @@ export function HomePage() {
           </div>
           <div className="mt-6 inline-flex w-fit items-center gap-2 rounded-xl bg-cyan-600 px-5 py-2.5 text-sm font-semibold text-white transition group-hover:bg-cyan-700">
             Merge PDFs
+            <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
+          </div>
+        </Link>
+
+        <Link
+          to="/split-pdf"
+          className="group flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-7 shadow-2xs transition hover:border-orange-300 hover:shadow-lg"
+        >
+          <div>
+            <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-orange-600 text-white">
+              <Scissors className="h-6 w-6" />
+            </div>
+            <h2 className="mt-5 text-xl font-bold text-slate-900">Split PDF</h2>
+            <p className="mt-2 text-sm leading-relaxed text-slate-600">
+              Split PDFs by page ranges, extract every page, divide into equal parts, or pick
+              exact pages — losslessly with ZIP export.
+            </p>
+          </div>
+          <div className="mt-6 inline-flex w-fit items-center gap-2 rounded-xl bg-orange-600 px-5 py-2.5 text-sm font-semibold text-white transition group-hover:bg-orange-700">
+            Split PDF
             <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
           </div>
         </Link>

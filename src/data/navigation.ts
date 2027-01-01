@@ -27,6 +27,7 @@ export const toolCategories: ToolCategory[] = [
       { to: '/image-to-pdf', label: 'Image to PDF' },
       { to: '/pdf-compressor', label: 'PDF Compressor' },
       { to: '/merge-pdf', label: 'Merge PDF' },
+      { to: '/split-pdf', label: 'Split PDF' },
       { to: '/pdf-to-word', label: 'PDF to Word' },
       { to: '/word-to-pdf', label: 'Word to PDF' },
       { to: '/edit-pdf', label: 'Edit PDF' },

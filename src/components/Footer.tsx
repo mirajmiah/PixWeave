@@ -83,6 +83,11 @@ export function Footer() {
                 </Link>
               </li>
               <li>
+                <Link to="/split-pdf" className="text-slate-600 transition hover:text-indigo-600">
+                  Split PDF
+                </Link>
+              </li>
+              <li>
                 <Link to="/pdf-to-word" className="text-slate-600 transition hover:text-indigo-600">
                   PDF to Word
                 </Link>
