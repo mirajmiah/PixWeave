@@ -1,6 +1,6 @@
-import { useState, useRef, useEffect } from 'react';
-import { Link, NavLink } from 'react-router-dom';
-import { Menu, X, ChevronDown, Sun, Moon } from 'lucide-react';
+import { useState, useRef, useEffect, useMemo } from 'react';
+import { Link, NavLink, useLocation } from 'react-router-dom';
+import { Menu, X, ChevronDown, Sun, Moon, Search, Home } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { ThemeMode, applyTheme, getSavedTheme } from '../utils/theme';
 
@@ -12,6 +12,56 @@ const primaryLinks = [
   { to: '/ocr', label: 'Image to Text' },
   { to: '/document-scanner', label: 'Scanner' },
 ];
+
+interface ToolCategory {
+  id: string;
+  title: string;
+  links: { to: string; label: string }[];
+}
+
+const toolCategories: ToolCategory[] = [
+  {
+    id: 'image',
+    title: 'Image Tools',
+    links: [
+      { to: '/resizer', label: 'Image Resizer' },
+      { to: '/cropper', label: 'Image Cropper' },
+      { to: '/bg-remover', label: 'Background Remover' },
+      { to: '/collage-maker', label: 'Collage Maker' },
+    ],
+  },
+  {
+    id: 'pdf',
+    title: 'PDF Tools',
+    links: [
+      { to: '/image-to-pdf', label: 'Image to PDF' },
+      { to: '/pdf-compressor', label: 'PDF Compressor' },
+      { to: '/merge-pdf', label: 'Merge PDF' },
+      { to: '/pdf-to-word', label: 'PDF to Word' },
+      { to: '/word-to-pdf', label: 'Word to PDF' },
+      { to: '/edit-pdf', label: 'Edit PDF' },
+      { to: '/pdf-to-image', label: 'PDF to JPG/PNG' },
+    ],
+  },
+  {
+    id: 'ocr',
+    title: 'OCR & Scanner',
+    links: [
+      { to: '/ocr', label: 'Image to Text (OCR)' },
+      { to: '/document-scanner', label: 'Document Scanner' },
+    ],
+  },
+  {
+    id: 'zip',
+    title: 'ZIP & Archives',
+    links: [
+      { to: '/zip-extractor', label: 'ZIP Extractor' },
+      { to: '/zip-creator', label: 'ZIP Creator' },
+    ],
+  },
+];
+
+const allToolLinks = toolCategories.flatMap((c) => c.links);
 
 const moreToolLinks = [
   { to: '/cropper', label: 'Image Cropper' },
@@ -32,8 +82,11 @@ const infoLinks = [
 ];
 
 export function Navbar() {
+  const { pathname } = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [mobileSearch, setMobileSearch] = useState('');
+  const [openCategory, setOpenCategory] = useState<string>('image');
   const [theme, setTheme] = useState<ThemeMode>(() => getSavedTheme());
   const dropdownRef = useRef<HTMLDivElement | null>(null);
 
@@ -51,6 +104,26 @@ export function Navbar() {
     return () => window.removeEventListener('storage', onStorage);
   }, []);
 
+  // Auto-expand the category holding the current route when opening mobile menu
+  useEffect(() => {
+    if (!mobileOpen) {
+      setMobileSearch('');
+      return;
+    }
+    const activeCat = toolCategories.find((c) => c.links.some((l) => l.to === pathname));
+    if (activeCat) setOpenCategory(activeCat.id);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [mobileOpen, pathname]);
+
   const handleToggleTheme = () => {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   };
@@ -64,6 +137,15 @@ export function Navbar() {
     document.addEventListener('mousedown', handleOutside);
     return () => document.removeEventListener('mousedown', handleOutside);
   }, []);
+
+  const searchQuery = mobileSearch.trim().toLowerCase();
+  const filteredTools = useMemo(
+    () =>
+      searchQuery
+        ? allToolLinks.filter((l) => l.label.toLowerCase().includes(searchQuery))
+        : [],
+    [searchQuery]
+  );
 
   return (
     <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur-sm">
@@ -96,7 +178,7 @@ export function Navbar() {
             </NavLink>
           ))}
 
-          {/* More Tools Dropdown */}
+          {/* More Tools Dropdown (bounded & scrollable for future tools) */}
           <div className="relative" ref={dropdownRef}>
             <button
               type="button"
@@ -107,7 +189,7 @@ export function Navbar() {
               <ChevronDown className={`h-3.5 w-3.5 transition-transform ${moreOpen ? 'rotate-180' : ''}`} />
             </button>
             {moreOpen && (
-              <div className="absolute right-0 mt-1.5 w-52 overflow-hidden rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
+              <div className="absolute right-0 mt-1.5 max-h-[75vh] w-56 overflow-y-auto overscroll-contain rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
                 {moreToolLinks.map((link) => (
                   <NavLink
                     key={link.to}
@@ -179,27 +261,148 @@ export function Navbar() {
         </div>
       </div>
 
-      {/* Mobile navigation drawer */}
+      {/* Bounded, searchable, categorized mobile navigation drawer */}
       {mobileOpen && (
-        <div className="border-t border-slate-200 bg-white px-4 py-3 md:hidden">
-          <nav className="flex flex-col gap-1" aria-label="Mobile navigation">
-            {[...primaryLinks, ...moreToolLinks, ...infoLinks].map((link) => (
-              <NavLink
-                key={link.to}
-                to={link.to}
-                end={link.to === '/'}
-                onClick={() => setMobileOpen(false)}
-                className={({ isActive }) =>
-                  `rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
-                    isActive
-                      ? 'bg-indigo-50 text-indigo-700'
-                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                  }`
-                }
-              >
-                {link.label}
-              </NavLink>
-            ))}
+        <div className="max-h-[calc(100dvh-4rem)] overflow-y-auto overscroll-contain border-t border-slate-200 bg-white px-4 py-3 shadow-xl md:hidden">
+          <nav className="space-y-3" aria-label="Mobile navigation">
+            {/* Search tools */}
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                type="search"
+                value={mobileSearch}
+                onChange={(e) => setMobileSearch(e.target.value)}
+                placeholder="Search tools..."
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pr-8 pl-9 text-sm text-slate-900 outline-none focus:border-indigo-500"
+              />
+              {mobileSearch && (
+                <button
+                  type="button"
+                  onClick={() => setMobileSearch('')}
+                  className="absolute top-1/2 right-2.5 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  aria-label="Clear search"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+
+            {searchQuery ? (
+              filteredTools.length > 0 ? (
+                <div className="grid grid-cols-2 gap-1.5">
+                  {filteredTools.map((link) => (
+                    <NavLink
+                      key={link.to}
+                      to={link.to}
+                      onClick={() => setMobileOpen(false)}
+                      className={({ isActive }) =>
+                        `rounded-xl border px-3 py-2 text-xs font-medium transition ${
+                          isActive
+                            ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
+                            : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                        }`
+                      }
+                    >
+                      {link.label}
+                    </NavLink>
+                  ))}
+                </div>
+              ) : (
+                <p className="py-4 text-center text-xs text-slate-500">
+                  No tools match &ldquo;{mobileSearch}&rdquo;
+                </p>
+              )
+            ) : (
+              <>
+                <NavLink
+                  to="/"
+                  end
+                  onClick={() => setMobileOpen(false)}
+                  className={({ isActive }) =>
+                    `flex items-center gap-2 rounded-xl px-3 py-2 text-sm font-semibold transition ${
+                      isActive
+                        ? 'bg-indigo-50 text-indigo-700'
+                        : 'text-slate-700 hover:bg-slate-100'
+                    }`
+                  }
+                >
+                  <Home className="h-4 w-4" />
+                  Home
+                </NavLink>
+
+                {/* Collapsible tool categories (2-col grid when open — stays compact!) */}
+                <div className="space-y-1.5">
+                  {toolCategories.map((cat) => {
+                    const isOpen = openCategory === cat.id;
+                    return (
+                      <div
+                        key={cat.id}
+                        className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50/70"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setOpenCategory(isOpen ? '' : cat.id)}
+                          aria-expanded={isOpen}
+                          className="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-bold text-slate-800"
+                        >
+                          <span className="flex items-center gap-2">
+                            {cat.title}
+                            <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                              {cat.links.length}
+                            </span>
+                          </span>
+                          <ChevronDown
+                            className={`h-4 w-4 text-slate-500 transition-transform ${
+                              isOpen ? 'rotate-180' : ''
+                            }`}
+                          />
+                        </button>
+                        {isOpen && (
+                          <div className="grid grid-cols-2 gap-1.5 border-t border-slate-200 bg-white p-2">
+                            {cat.links.map((link) => (
+                              <NavLink
+                                key={link.to}
+                                to={link.to}
+                                onClick={() => setMobileOpen(false)}
+                                className={({ isActive }) =>
+                                  `rounded-lg px-2.5 py-2 text-xs font-medium transition ${
+                                    isActive
+                                      ? 'bg-indigo-50 text-indigo-700'
+                                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                                  }`
+                                }
+                              >
+                                {link.label}
+                              </NavLink>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+
+            {/* Compact side-by-side info links */}
+            <div className="grid grid-cols-2 gap-2 border-t border-slate-200 pt-3">
+              {infoLinks.map((link) => (
+                <NavLink
+                  key={link.to}
+                  to={link.to}
+                  onClick={() => setMobileOpen(false)}
+                  className={({ isActive }) =>
+                    `rounded-xl border px-3 py-2 text-center text-xs font-semibold transition ${
+                      isActive
+                        ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                    }`
+                  }
+                >
+                  {link.label}
+                </NavLink>
+              ))}
+            </div>
           </nav>
         </div>
       )}
